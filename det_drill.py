@@ -52,6 +52,7 @@ WRITING_PROMPTS_ARCHIVE_FILE = os.path.join(DATA_DIR, "writing_prompts_archive.j
 SPEAKING_PROMPTS_ARCHIVE_FILE = os.path.join(DATA_DIR, "speaking_prompts_archive.json")
 INTERACTIVE_LISTENING_ARCHIVE_FILE = os.path.join(DATA_DIR, "interactive_listening_archive.json")
 SEEN_HISTORY_FILE = os.path.join(DATA_DIR, "seen_history.json")
+COGNITIVE_PROFILE_FILE = os.path.join(DATA_DIR, "cognitive_profile.json")
 TTS_CACHE_DIR = os.path.join(tempfile.gettempdir(), "det_tts_cache")
 
 if IS_MACOS:
@@ -77,9 +78,281 @@ BG_YELLOW = "\033[43m\033[30m"
 RESET = "\033[0m"
 
 # ==============================================================================
-# SEEN HISTORY & ADAPTIVE WEAK WORDS ENGINE
+# COGNITIVE PROFILE: SEEN HISTORY, ERROR DNA & ACTIVE LEXICAL MASTERY ENGINE
 # ==============================================================================
 _SEEN_LOCK = threading.Lock()
+_PROFILE_LOCK = threading.Lock()
+
+# Trivial A1/A2/function words that must NEVER pollute weak_words or Anki flashcards
+TRIVIAL_STOPWORDS = {
+    "the", "and", "for", "are", "but", "not", "you", "all", "any", "can", "had", "her",
+    "was", "one", "our", "out", "day", "get", "has", "him", "his", "how", "man", "new",
+    "now", "old", "see", "two", "way", "who", "boy", "did", "its", "let", "put", "say",
+    "she", "too", "use", "that", "with", "have", "this", "will", "your", "from", "they",
+    "know", "want", "been", "good", "much", "some", "time", "very", "when", "come",
+    "here", "just", "like", "long", "make", "many", "more", "only", "over", "such",
+    "take", "than", "them", "well", "were", "what", "into", "year", "also", "back",
+    "even", "give", "most", "work", "first", "after", "other", "where", "think", "every",
+    "under", "while", "which", "their", "there", "these", "those", "would", "could",
+    "should", "about", "before", "between", "during", "without", "within", "through",
+    "people", "things", "thing", "times", "making", "working", "failed", "data", "sun",
+    "slow", "deep", "shining", "modern", "solar", "panel", "brain", "memory", "images",
+    "doctors", "vehicles", "traffic", "spaces", "products", "systems", "developed",
+    "developing", "processing", "often", "better", "best", "less", "least", "never",
+    "always", "still", "both", "each", "same", "another", "around", "because", "however"
+}
+
+ERROR_DNA_TAXONOMY = {
+    "preposition_collocation": "Regência & Preposições Fixas (rely on, associated with, invest in)",
+    "morphology_affixes": "Derivação Morfológica & Sufixos C-Test (-tion/-ment, -ively, -ed/-ing)",
+    "articles_determiners": "Artigos & Generalizações (omissão de a/an ou 'the' indevido no plural)",
+    "agreement_tense": "Concordância Verbal/Nominal & Consistência de Tempo Verbal",
+    "syntax_subordination": "Sintaxe C1, Subordinação & Pontuação de Conectivos Acadêmicos",
+    "lexical_precision": "Precisão Lexical (substituir clichês A2/B1 por verbos/substantivos C1)",
+    "phonetic_linking": "Percepção Auditiva: Linking Sounds, -ed/-s finais & artigos átonos",
+    "orthography_spelling": "Ortografia Acadêmica (consoantes duplas, -ance/-ence, -able/-ible)",
+    "speaking_fluency": "Fluência Oral, Ritmo (WPM), Pausas & Pronúncia de Termos C1",
+    "pseudo_word_trap": "Armadilhas Morfológicas em Pseudo-Palavras (Read & Select)"
+}
+
+# Expanded 45-term B2+ / C1 / C2 Power Arsenal for Progressive Active Mastery
+C1_POWER_ARSENAL = [
+    ("mitigate", "atenuar / reduzir impactos"),
+    ("consequently", "consequentemente"),
+    ("notwithstanding", "não obstante / apesar de"),
+    ("substantiate", "comprovar com evidências"),
+    ("pivotal", "fundamental / decisivo"),
+    ("conversely", "por outro lado / inversamente"),
+    ("exacerbate", "agravar / intensificar"),
+    ("ubiquitous", "onipresente"),
+    ("foster", "fomentar / promover"),
+    ("imperative", "imperativo / essencial"),
+    ("albeit", "embora / ainda que"),
+    ("undermine", "minar / enfraquecer"),
+    ("paradigm", "paradigma / modelo"),
+    ("detrimental", "prejudicial / nocivo"),
+    ("corroborate", "corroborar / confirmar"),
+    ("unprecedented", "sem precedentes / inédito"),
+    ("indispensable", "indispensável / vital"),
+    ("ameliorate", "aprimorar / suavizar um quadro adverso"),
+    ("disproportionately", "desproporcionalmente"),
+    ("counterproductive", "contraproducente"),
+    ("jeopardize", "pôr em risco / comprometer"),
+    ("bolster", "reforçar / sustentar"),
+    ("curtail", "restringir / frear"),
+    ("proliferate", "proliferar / multiplicar-se"),
+    ("engender", "gerar / dar origem a"),
+    ("reconcile", "conciliar / harmonizar"),
+    ("spearhead", "liderar / encabeçar"),
+    ("hinge upon", "depender crucialmente de"),
+    ("stem from", "decorrer de / originar-se em"),
+    ("conducive to", "propício / favorável a"),
+    ("multifaceted", "multifacetado / complexo"),
+    ("stringent", "rigoroso / estrito (ex: stringent regulations)"),
+    ("pragmatic", "pragmático / prático"),
+    ("inherent", "inerente / intrínseco"),
+    ("viable", "viável / exequível"),
+    ("ostensibly", "aparentemente / supostamente"),
+    ("empirical", "empírico / baseado em dados"),
+    ("scrutinize", "examinar minuciosamente"),
+    ("alleviate", "aliviar / amenizar"),
+    ("compelling", "convincente / contundente"),
+    ("paramount", "supremo / de máxima importância"),
+    ("Catalyst".lower(), "catalisador / agente acelerador"),
+    ("disparity", "disparidade / desigualdade"),
+    ("resilience", "resiliência / capacidade de adaptação"),
+    ("ramification", "desdobramento / consequência indireta")
+]
+
+ARSENAL_MAP = dict(C1_POWER_ARSENAL)
+SHORT_ACADEMIC_WORDS = {
+    "rely", "curb", "spur", "stem", "pose", "deem", "cite", "span",
+    "bias", "hone", "keen", "vast", "amid", "thus", "void", "flaw"
+}
+
+def is_high_value_lexical_word(word):
+    """Returns True only if word is a genuine B2/C1+ academic term worth tracking or putting in Anki."""
+    w = re.sub(r"[^a-zA-Z\- ]", "", str(word)).lower().strip()
+    if not w or w in TRIVIAL_STOPWORDS:
+        return False
+    if " " in w:
+        return len(w) >= 6
+    if w in ARSENAL_MAP or w in SHORT_ACADEMIC_WORDS:
+        return True
+    return len(w) >= 5
+
+def load_cognitive_profile():
+    os.makedirs(DATA_DIR, exist_ok=True)
+    default_prof = {
+        "anki_mode": "triage",
+        "anki_pushed_keys": [],
+        "error_dna": {},
+        "lexical_mastery": {}
+    }
+    if os.path.exists(COGNITIVE_PROFILE_FILE):
+        try:
+            with open(COGNITIVE_PROFILE_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, dict):
+                    for k, v in default_prof.items():
+                        data.setdefault(k, v)
+                    return data
+        except Exception:
+            pass
+    return default_prof
+
+def save_cognitive_profile(prof):
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        with open(COGNITIVE_PROFILE_FILE, "w", encoding="utf-8") as f:
+            json.dump(prof, f, indent=2, ensure_ascii=False)
+    except Exception:
+        pass
+
+def get_anki_mode():
+    with _PROFILE_LOCK:
+        return load_cognitive_profile().get("anki_mode", "triage")
+
+def set_anki_mode(mode):
+    if mode not in ("triage", "silent_strict", "manual", "off"):
+        return
+    with _PROFILE_LOCK:
+        prof = load_cognitive_profile()
+        prof["anki_mode"] = mode
+        save_cognitive_profile(prof)
+
+def record_error_dna(category, example=""):
+    """Logs a longitudinal recurring error pattern (with concrete student snippet)."""
+    if category not in ERROR_DNA_TAXONOMY:
+        return
+    with _PROFILE_LOCK:
+        prof = load_cognitive_profile()
+        dna = prof.setdefault("error_dna", {})
+        entry = dna.setdefault(category, {"count": 0, "healed": 0, "examples": [], "last_date": ""})
+        entry["count"] = entry.get("count", 0) + 1
+        entry["last_date"] = date.today().isoformat()
+        ex_clean = str(example).strip()
+        if ex_clean and ex_clean not in entry["examples"]:
+            entry["examples"].append(ex_clean[:95])
+            if len(entry["examples"]) > 5:
+                entry["examples"] = entry["examples"][-5:]
+        save_cognitive_profile(prof)
+
+def record_dna_healing(category):
+    """Marks deliberate-practice recovery on a recurring error pattern."""
+    if category not in ERROR_DNA_TAXONOMY:
+        return
+    with _PROFILE_LOCK:
+        prof = load_cognitive_profile()
+        dna = prof.setdefault("error_dna", {})
+        if category in dna:
+            dna[category]["healed"] = dna[category].get("healed", 0) + 1
+            save_cognitive_profile(prof)
+
+def get_top_error_dna(limit=3):
+    """Returns [(category_id, label, active_heat, entry_dict), ...] sorted by active urgency."""
+    with _PROFILE_LOCK:
+        prof = load_cognitive_profile()
+        dna = prof.get("error_dna", {})
+    ranked = []
+    for cat, entry in dna.items():
+        if cat not in ERROR_DNA_TAXONOMY:
+            continue
+        heat = max(0.5, entry.get("count", 0) - (entry.get("healed", 0) * 0.5))
+        if entry.get("count", 0) > 0:
+            ranked.append((cat, ERROR_DNA_TAXONOMY[cat], round(heat, 1), entry))
+    ranked.sort(key=lambda x: (x[2], x[3].get("count", 0)), reverse=True)
+    return ranked[:limit]
+
+def register_lexical_exposure(word, meaning="", missed=True):
+    """Registers a high-value academic term in Stage 0 (Passive / Acquisition) of the Mastery Ladder."""
+    w = re.sub(r"[^a-zA-Z\- ]", "", str(word)).lower().strip()
+    if not is_high_value_lexical_word(w):
+        return
+    with _PROFILE_LOCK:
+        prof = load_cognitive_profile()
+        lex = prof.setdefault("lexical_mastery", {})
+        cur = lex.get(w, {
+            "meaning": meaning or ARSENAL_MAP.get(w, ""),
+            "stage": 0,  # 0=Passivo/Aquisição, 1=Ativado na Escrita, 2=Dominado (Escrita+Fala)
+            "hits_write": 0,
+            "hits_speak": 0,
+            "misses": 0,
+            "updated": date.today().isoformat()
+        })
+        if meaning and (not cur.get("meaning") or "alta frequência" in cur.get("meaning", "")):
+            cur["meaning"] = meaning[:70]
+        if missed:
+            cur["misses"] = cur.get("misses", 0) + 1
+            if cur.get("stage", 0) == 2:
+                cur["stage"] = 1  # Demote slightly if missed again so it re-enters active review
+        cur["updated"] = date.today().isoformat()
+        lex[w] = cur
+        save_cognitive_profile(prof)
+
+def promote_lexical_activation(word, modality="writing"):
+    """Advances a word along the Passive ➔ Writing ➔ Speaking Mastery Ladder when actively produced."""
+    w = re.sub(r"[^a-zA-Z\- ]", "", str(word)).lower().strip()
+    if not w:
+        return (0, 0)
+    with _PROFILE_LOCK:
+        prof = load_cognitive_profile()
+        lex = prof.setdefault("lexical_mastery", {})
+        cur = lex.get(w, {
+            "meaning": ARSENAL_MAP.get(w, ""),
+            "stage": 0,
+            "hits_write": 0,
+            "hits_speak": 0,
+            "misses": 0,
+            "updated": date.today().isoformat()
+        })
+        old_stage = cur.get("stage", 0)
+        if modality == "speaking":
+            cur["hits_speak"] = cur.get("hits_speak", 0) + 1
+            if cur["hits_write"] >= 1 or cur["hits_speak"] >= 2 or old_stage >= 1:
+                cur["stage"] = 2
+            else:
+                cur["stage"] = 1
+        else:
+            cur["hits_write"] = cur.get("hits_write", 0) + 1
+            if cur["hits_write"] >= 3 and cur["hits_speak"] >= 1:
+                cur["stage"] = 2
+            elif old_stage < 1:
+                cur["stage"] = 1
+        cur["updated"] = date.today().isoformat()
+        lex[w] = cur
+        save_cognitive_profile(prof)
+        return (old_stage, cur["stage"])
+
+def get_lexical_ladder_summary():
+    """Returns counts and sample lists for Stage 0 (Passive), Stage 1 (Written), Stage 2 (Mastered)."""
+    with _PROFILE_LOCK:
+        lex = load_cognitive_profile().get("lexical_mastery", {})
+    s0, s1, s2 = [], [], []
+    for w, info in lex.items():
+        st = info.get("stage", 0)
+        if st == 0:
+            s0.append(w)
+        elif st == 1:
+            s1.append(w)
+        else:
+            s2.append(w)
+    return {"stage0": s0, "stage1": s1, "stage2": s2}
+
+def get_personal_coach_context():
+    """Builds a compact longitudinal student profile snippet injected into Gemini prompts (0 extra API calls)."""
+    top_dna = get_top_error_dna(2)
+    ladder = get_lexical_ladder_summary()
+    parts = []
+    if top_dna:
+        dna_str = "; ".join([f"{lbl.split('(')[0].strip()}" + (f" [ex: {ent['examples'][-1]}]" if ent.get("examples") else "") for _, lbl, _, ent in top_dna])
+        parts.append(f"Student's recurring blind spots (Error DNA): {dna_str}.")
+    active_targets = (ladder["stage0"][-3:] + ladder["stage1"][-2:])[:4]
+    if active_targets:
+        parts.append(f"Words currently in Passive-to-Active acquisition: {', '.join(active_targets)}.")
+    if not parts:
+        return ""
+    return "\n[LONGITUDINAL STUDENT PROFILE: Current level B2+/C1 (~115-125 DET, pushing toward 135+ C1/C2). " + " ".join(parts) + "]"
 
 def load_seen_history():
     os.makedirs(DATA_DIR, exist_ok=True)
@@ -126,52 +399,36 @@ def mark_item_seen(category, item):
                 seen_map[category] = cat_list[-500:]
             save_seen_history(data)
 
-def record_weak_word(word):
+def record_weak_word(word, meaning=""):
     w = re.sub(r"[^a-zA-Z\-]", "", str(word)).lower().strip()
-    if len(w) < 3:
+    if not is_high_value_lexical_word(w):
         return
     with _SEEN_LOCK:
         data = load_seen_history()
-        weak = data.setdefault("weak_words", [])
+        weak = [x for x in data.get("weak_words", []) if is_high_value_lexical_word(x)]
         if w in weak:
             weak.remove(w)
         weak.append(w)
-        if len(weak) > 20:
-            data["weak_words"] = weak[-20:]
+        if len(weak) > 25:
+            weak = weak[-25:]
+        data["weak_words"] = weak
         save_seen_history(data)
+    register_lexical_exposure(w, meaning=meaning, missed=True)
 
 def get_weak_words_hint(limit=3):
     with _SEEN_LOCK:
         data = load_seen_history()
-        weak = data.get("weak_words", [])
-    if not weak:
-        return ""
-    sample = random.sample(weak, min(limit, len(weak)))
+        weak = [w for w in data.get("weak_words", []) if is_high_value_lexical_word(w)]
+    ladder = get_lexical_ladder_summary()
+    pool = list(dict.fromkeys(weak + ladder["stage0"]))
+    dna_ctx = get_personal_coach_context()
+    if not pool:
+        return dna_ctx
+    sample = random.sample(pool, min(limit, len(pool)))
     return (
-        f"\nAdaptive Spaced-Repetition Requirement: If contextually natural, incorporate 1 or 2 of these words "
-        f"the student recently missed: {', '.join(sample)}."
+        f"{dna_ctx}\nAdaptive Spaced-Repetition Requirement: If contextually natural, incorporate 1 or 2 of these "
+        f"academic words the student is currently acquiring: {', '.join(sample)}."
     )
-
-# ==============================================================================
-# C1 LEXICAL ACTIVATION MISSION & LOCAL ANTI-CLICHÉ RADAR (0ms / 0 API COST)
-# ==============================================================================
-C1_POWER_ARSENAL = [
-    ("mitigate", "atenuar / reduzir impactos"),
-    ("consequently", "consequentemente"),
-    ("notwithstanding", "não obstante / apesar de"),
-    ("substantiate", "comprovar com evidências"),
-    ("pivotal", "fundamental / crucial"),
-    ("conversely", "por outro lado / inversamente"),
-    ("exacerbate", "agravar / intensificar"),
-    ("ubiquitous", "onipresente"),
-    ("foster", "fomentar / promover"),
-    ("imperative", "imperativo / essencial"),
-    ("albeit", "embora / ainda que"),
-    ("undermine", "minar / enfraquecer"),
-    ("paradigm", "paradigma / modelo"),
-    ("detrimental", "prejudicial / nocivo"),
-    ("corroborate", "corroborar / confirmar")
-]
 
 CLICHE_UPGRADES = [
     (r"\bvery important\b", "very important", "crucial / imperative / paramount"),
@@ -188,42 +445,103 @@ CLICHE_UPGRADES = [
     (r"\bmake better\b", "make better", "enhance / optimize / ameliorate")
 ]
 
-def get_c1_lexical_mission(count=3):
-    """Selects 3 target C1 terms (combining student's recent weak words + C1 Power Arsenal)."""
+def get_c1_lexical_mission(count=3, modality="writing"):
+    """Selects 3 target C1/C2 terms along the Passive ➔ Writing ➔ Speaking Mastery Ladder (skipping Mastered Stage 2!)."""
+    with _PROFILE_LOCK:
+        lex = load_cognitive_profile().get("lexical_mastery", {})
     with _SEEN_LOCK:
-        data = load_seen_history()
-        weak = list(data.get("weak_words", []))
-    arsenal_map = dict(C1_POWER_ARSENAL)
+        weak = [w for w in load_seen_history().get("weak_words", []) if is_high_value_lexical_word(w)]
+
+    stage0_candidates = []
+    stage1_candidates = []
+    mastered_set = set()
+    for w, info in lex.items():
+        if not is_high_value_lexical_word(w):
+            continue
+        m_txt = info.get("meaning") or ARSENAL_MAP.get(w) or WORD_DEFINITIONS.get(w, "termo acadêmico C1").split(" — ")[0]
+        st = info.get("stage", 0)
+        if st == 2:
+            mastered_set.add(w)
+        elif st == 1:
+            stage1_candidates.append((w, m_txt))
+        else:
+            stage0_candidates.append((w, m_txt))
+
+    for w in weak:
+        if w not in mastered_set and w not in {x[0] for x in stage0_candidates} and w not in {x[0] for x in stage1_candidates}:
+            m_txt = ARSENAL_MAP.get(w) or WORD_DEFINITIONS.get(w, "em aquisição ativa").split(" — ")[0]
+            stage0_candidates.append((w, m_txt))
+
     mission = []
-    if weak:
-        picked_weak = random.sample(weak, min(1, len(weak)))
-        for w in picked_weak:
-            meaning = arsenal_map.get(w) or WORD_DEFINITIONS.get(w, "seu ponto fraco recente").split(" — ")[0]
-            mission.append((w, meaning))
-    remaining_candidates = [item for item in C1_POWER_ARSENAL if item[0] not in {m[0] for m in mission}]
-    mission.extend(random.sample(remaining_candidates, min(count - len(mission), len(remaining_candidates))))
+    # In Speaking, prioritize Stage 1 words (already used in writing -> challenge user to SPEAK them to reach Stage 2!)
+    if modality == "speaking" and stage1_candidates:
+        mission.extend(random.sample(stage1_candidates, min(2, len(stage1_candidates))))
+    if len(mission) < count and stage0_candidates:
+        avail_s0 = [x for x in stage0_candidates if x[0] not in {m[0] for m in mission}]
+        take_n = min(count - len(mission), min(2, len(avail_s0)))
+        if take_n > 0:
+            mission.extend(random.sample(avail_s0, take_n))
+    if len(mission) < count and stage1_candidates:
+        avail_s1 = [x for x in stage1_candidates if x[0] not in {m[0] for m in mission}]
+        take_n = min(count - len(mission), len(avail_s1))
+        if take_n > 0:
+            mission.extend(random.sample(avail_s1, take_n))
+
+    # Fill remaining slots from the 45-term C1/C2 Arsenal (excluding already Mastered terms!)
+    fresh_arsenal = [item for item in C1_POWER_ARSENAL if item[0] not in mastered_set and item[0] not in {m[0] for m in mission}]
+    if not fresh_arsenal:
+        fresh_arsenal = [item for item in C1_POWER_ARSENAL if item[0] not in {m[0] for m in mission}]
+    if len(mission) < count and fresh_arsenal:
+        mission.extend(random.sample(fresh_arsenal, min(count - len(mission), len(fresh_arsenal))))
     return mission
 
-def print_c1_mission_banner(mission):
-    """Displays the C1 Lexical Activation Challenge before a production task."""
-    terms_str = "  |  ".join([f"{BOLD}{CYAN}{w}{RESET} {DIM}({m}){RESET}" for w, m in mission])
+def print_c1_mission_banner(mission, modality="writing"):
+    """Displays the C1/C2 Active Mastery Ladder Challenge before a production task."""
+    with _PROFILE_LOCK:
+        lex = load_cognitive_profile().get("lexical_mastery", {})
+    formatted_terms = []
+    for w, m in mission:
+        st = lex.get(w.lower(), {}).get("stage", 0)
+        badge = "🌱 Passiva➔Escrita" if st == 0 else ("🔥 Escrita➔Fala!" if st == 1 else "🏆 C1+")
+        formatted_terms.append(f"{BOLD}{CYAN}{w}{RESET} {DIM}({m} · {badge}){RESET}")
+    terms_str = "  |  ".join(formatted_terms)
+    mode_lbl = "FALA SOB PRESSÃO" if modality == "speaking" else "ESCRITA ACADÊMICA"
     print(f"{MAGENTA}┌─────────────────────────────────────────────────────────────────────────────┐{RESET}")
-    print(f"{MAGENTA}│{RESET} 🎯 {BOLD}MISSÃO DE ATIVAÇÃO C1 (Destrave seu Vocabulário Ativo):{RESET}                  {MAGENTA}│{RESET}")
-    print(f"{MAGENTA}│{RESET} Tente encaixar pelo menos {BOLD}1 ou 2{RESET} destes termos na sua resposta:             {MAGENTA}│{RESET}")
+    print(f"{MAGENTA}│{RESET} 🎯 {BOLD}ESTEIRA DE MAESTRIA C1 ({mode_lbl} — Passivo ➔ Ativo):{RESET}         {MAGENTA}│{RESET}")
+    print(f"{MAGENTA}│{RESET} Ative {BOLD}1 ou 2{RESET} termos abaixo para subi-los de nível até {BOLD}Dominado 🏆{RESET}:         {MAGENTA}│{RESET}")
     print(f"{MAGENTA}└─────────────────────────────────────────────────────────────────────────────┘{RESET}")
     print(f"  👉 {terms_str}\n")
 
-def evaluate_c1_mission_and_cliches(text, mission):
-    """Evaluates C1 mission hits and detects A1/A2 clichés 100% locally in 0ms."""
+def evaluate_c1_mission_and_cliches(text, mission, modality="writing"):
+    """Evaluates C1 mission hits on the CANDIDATE'S OWN TEXT/TRANSCRIPT, promotes Mastery Ladder, and logs clichés."""
     if not text or not text.strip():
         return
     lower_t = text.lower()
-    hits = [w for w, _ in mission if w.lower() in lower_t]
+    hits = []
+    promotions = []
+    for w, _ in (mission or []):
+        # Match word root/stem flexibly (e.g., mitigate/mitigates/mitigating/mitigated)
+        stem = w.lower()
+        if len(stem) >= 6 and stem.endswith("e"):
+            pattern = rf"\b{re.escape(stem[:-1])}[a-z]*\b"
+        elif len(stem) >= 6 and stem.endswith("y"):
+            pattern = rf"\b{re.escape(stem[:-1])}[a-z]*\b"
+        else:
+            pattern = rf"\b{re.escape(stem)}[a-z]*\b"
+        if re.search(pattern, lower_t):
+            hits.append(w)
+            old_s, new_s = promote_lexical_activation(w, modality=modality)
+            stage_names = {0: "Passiva", 1: "Ativada na Escrita ✍️", 2: "DOMINADA (Escrita + Fala) 🏆"}
+            if new_s > old_s:
+                promotions.append(f"{BOLD}{w}{RESET}: {stage_names[old_s]} ➔ {GREEN}{BOLD}{stage_names[new_s]}{RESET}")
+
     if hits:
-        print(f"• 🏆 {GREEN}{BOLD}Missão C1 Cumprida!{RESET} Você ativou com sucesso: {GREEN}{BOLD}{', '.join(hits)}{RESET}")
-    else:
+        print(f"• 🏆 {GREEN}{BOLD}Missão C1 Cumprida!{RESET} Termos ativados na sua produção: {GREEN}{BOLD}{', '.join(hits)}{RESET}")
+        for p_msg in promotions:
+            print(f"  🔓 {MAGENTA}{BOLD}LEVEL UP NA ESTEIRA LEXICAL:{RESET} {p_msg}")
+    elif mission:
         missed_m = ", ".join([w for w, _ in mission])
-        print(f"• 🎯 {YELLOW}Missão C1:{RESET} Nenhum dos termos-alvo ({missed_m}) foi usado nesta rodada.")
+        print(f"• 🎯 {YELLOW}Esteira C1:{RESET} Nenhum termo-alvo ({missed_m}) foi ativado nesta rodada.")
 
     detected_cliches = []
     for pattern, label, upgrade in CLICHE_UPGRADES:
@@ -231,6 +549,7 @@ def evaluate_c1_mission_and_cliches(text, mission):
             detected_cliches.append((label, upgrade))
 
     if detected_cliches:
+        record_error_dna("lexical_precision", f"Usou '{detected_cliches[0][0]}' ➔ prefira {detected_cliches[0][1].split('/')[0].strip()}")
         print(f"\n{YELLOW}{BOLD}⚡ RADAR LOCAL ANTI-CLICHÊ (Substitua termos básicos A2 por C1):{RESET}")
         for label, upgrade in detected_cliches[:4]:
             print(f"  ⚠️  Evite {RED}'{label}'{RESET} ➔ Prefira {GREEN}{BOLD}{upgrade}{RESET}")
@@ -347,10 +666,13 @@ def generate_anki_audio(text, base_name):
     return None
 
 # ==============================================================================
-# ANKI CONNECT INTEGRATION (With 30s Status Cache & Async Background Worker)
+# ANKI 2.0 SURGICAL ENGINE (Cloze Support, Gatekeeper, Triage UI & Deck Doctor)
 # ==============================================================================
 _ANKI_STATUS_CACHE = {"online": False, "ts": 0.0}
+_ANKI_MODELS_CACHE = {}
 _ANKI_QUEUE = queue.Queue()
+_ANKI_SESSION_BUFFER = []
+_ANKI_DEFER_TRIAGE = False
 
 def anki_invoke(action, **params):
     """Executes an action via AnkiConnect API."""
@@ -393,10 +715,55 @@ def ensure_anki_running():
         pass
     return is_anki_online(force=True)
 
+def _resolve_anki_model(preferred="Basic"):
+    """Dynamically resolves Basic or Cloze note type and field names across EN/PT Anki installations."""
+    if preferred in _ANKI_MODELS_CACHE:
+        return _ANKI_MODELS_CACHE[preferred]
+    if is_anki_online():
+        m_res = anki_invoke("modelNames")
+        if m_res.get("success") and isinstance(m_res.get("result"), list):
+            models = m_res["result"]
+            if preferred == "Cloze":
+                candidates = ["Cloze", "Omissão de Palavras", "Cloze (overlapping)"]
+            else:
+                candidates = ["Basic", "Básico"]
+            chosen = next((c for c in candidates if c in models), None)
+            if chosen:
+                f_res = anki_invoke("modelFieldNames", modelName=chosen)
+                fields = f_res.get("result") or []
+                if len(fields) >= 2:
+                    info = (chosen, fields[0], fields[1])
+                    _ANKI_MODELS_CACHE[preferred] = info
+                    return info
+    if preferred == "Cloze":
+        return ("Cloze", "Text", "Back Extra")
+    return ("Basic", "Front", "Back")
+
+def _has_been_pushed_to_anki(dedup_key):
+    if not dedup_key:
+        return False
+    norm = dedup_key.strip().lower()
+    with _PROFILE_LOCK:
+        keys = load_cognitive_profile().get("anki_pushed_keys", [])
+        return norm in keys
+
+def _mark_pushed_to_anki(dedup_key):
+    if not dedup_key:
+        return
+    norm = dedup_key.strip().lower()
+    with _PROFILE_LOCK:
+        prof = load_cognitive_profile()
+        keys = prof.setdefault("anki_pushed_keys", [])
+        if norm not in keys:
+            keys.append(norm)
+            if len(keys) > 1200:
+                prof["anki_pushed_keys"] = keys[-1200:]
+            save_cognitive_profile(prof)
+
 def load_pending_cards():
     if os.path.exists(PENDING_CARDS_FILE):
         try:
-            with open(PENDING_CARDS_FILE, "r") as f:
+            with open(PENDING_CARDS_FILE, "r", encoding="utf-8") as f:
                 return json.load(f)
         except Exception:
             pass
@@ -404,11 +771,11 @@ def load_pending_cards():
 
 def save_pending_cards(cards):
     os.makedirs(DATA_DIR, exist_ok=True)
-    with open(PENDING_CARDS_FILE, "w") as f:
-        json.dump(cards, f, indent=2)
+    with open(PENDING_CARDS_FILE, "w", encoding="utf-8") as f:
+        json.dump(cards, f, indent=2, ensure_ascii=False)
 
 def flush_pending_cards():
-    """Uploads offline cached cards to Anki."""
+    """Uploads offline cached cards to Anki preserving Cloze/Basic model & front/back audio."""
     cards = load_pending_cards()
     if not cards or not is_anki_online(force=True):
         return 0
@@ -416,7 +783,19 @@ def flush_pending_cards():
     uploaded = 0
     remaining = []
     for card in cards:
-        res = _push_to_anki_sync(card["deck"], card["front"], card["back"], card.get("tags"), audio_text=None, save_on_fail=False)
+        # Safety filter: never upload legacy pseudo-word cards
+        if "Pseudo-palavra" in card.get("back", ""):
+            continue
+        res = _push_to_anki_sync(
+            card["deck"],
+            card["front"],
+            card["back"],
+            card.get("tags"),
+            audio_text=None,
+            save_on_fail=False,
+            model_name=card.get("model_name", "Basic"),
+            audio_on_front=card.get("audio_on_front", False)
+        )
         if res:
             uploaded += 1
         else:
@@ -424,24 +803,39 @@ def flush_pending_cards():
     save_pending_cards(remaining)
     return uploaded
 
-def _push_to_anki_sync(subdeck_name, front_html, back_html, tags=None, audio_text=None, save_on_fail=True):
-    """Synchronous worker implementation that generates MP3 and pushes flashcard to AnkiConnect."""
+def _push_to_anki_sync(subdeck_name, front_html, back_html, tags=None, audio_text=None,
+                       save_on_fail=True, model_name="Basic", audio_on_front=False):
+    """Synchronous worker supporting Native Cloze, Audio-on-Front (Listen & Type), and offline queue."""
     full_deck = f"Duolingo English Test::{subdeck_name}"
     tags = tags or ["DET"]
 
     if audio_text:
         audio_file = generate_anki_audio(audio_text, subdeck_name)
         if audio_file:
-            back_html += f"<br><br>[sound:{audio_file}]"
+            sound_tag = f"[sound:{audio_file}]"
+            if audio_on_front and sound_tag not in front_html:
+                front_html = f"<div style='margin-bottom:10px;'>{sound_tag}</div>" + front_html
+            elif not audio_on_front and sound_tag not in back_html:
+                back_html += f"<br><div style='margin-top:10px;'>{sound_tag}</div>"
 
     if is_anki_online():
         anki_invoke("createDeck", deck=full_deck)
+        actual_model, field1, field2 = _resolve_anki_model(model_name)
+
+        # Fallback if Cloze requested on an unusual Anki setup without Cloze model
+        f1_val, f2_val = front_html, back_html
+        if model_name == "Cloze" and "Cloze" not in actual_model and "Omissão" not in actual_model:
+            f1_val = re.sub(r"\{\{c1::([^:}]+)(?:::([^}]+))?\}\}", lambda m: f"<b>[{m.group(2) or '___'}]</b>", front_html)
+            ans_m = re.search(r"\{\{c1::([^:}]+)", front_html)
+            ans_str = f"<h2 style='color:#10b981;'>{ans_m.group(1)}</h2>" if ans_m else ""
+            f2_val = ans_str + back_html
+
         note_payload = {
             "deckName": full_deck,
-            "modelName": "Basic",
+            "modelName": actual_model,
             "fields": {
-                "Front": front_html,
-                "Back": back_html
+                field1: f1_val,
+                field2: f2_val
             },
             "options": {"allowDuplicate": False, "duplicateScope": "deck"},
             "tags": tags
@@ -454,6 +848,8 @@ def _push_to_anki_sync(subdeck_name, front_html, back_html, tags=None, audio_tex
                 if cards_res.get("success") and cards_res.get("result"):
                     anki_invoke("changeDeck", cards=cards_res["result"], deck=full_deck)
             return True
+        if "duplicate" in str(res.get("error", "")).lower():
+            return True
 
     if save_on_fail:
         cards = load_pending_cards()
@@ -462,6 +858,8 @@ def _push_to_anki_sync(subdeck_name, front_html, back_html, tags=None, audio_tex
             "front": front_html,
             "back": back_html,
             "tags": tags,
+            "model_name": model_name,
+            "audio_on_front": audio_on_front,
             "created_at": datetime.now().isoformat()
         })
         save_pending_cards(cards)
@@ -486,10 +884,301 @@ def _anki_background_worker():
 _ANKI_WORKER_THREAD = threading.Thread(target=_anki_background_worker, daemon=True)
 _ANKI_WORKER_THREAD.start()
 
-def push_to_anki(subdeck_name, front_html, back_html, tags=None, audio_text=None, save_on_fail=True):
-    """Non-blocking instant enqueue of Anki card creation (0ms UI latency)."""
-    _ANKI_QUEUE.put((subdeck_name, front_html, back_html, tags, audio_text, save_on_fail))
+def push_to_anki(subdeck_name, front_html, back_html, tags=None, audio_text=None,
+                 save_on_fail=True, model_name="Basic", audio_on_front=False):
+    """Direct non-blocking enqueue to Anki worker (used after Triage approval or explicit manual export)."""
+    _ANKI_QUEUE.put((subdeck_name, front_html, back_html, tags, audio_text, save_on_fail, model_name, audio_on_front))
     return True
+
+def propose_anki_card(subdeck_name, front_html, back_html, summary_label, dedup_key="",
+                      tags=None, audio_text=None, model_name="Basic", audio_on_front=False, priority=5):
+    """Surgical Gatekeeper: filters duplicates/noise and stages atomic cards for end-of-drill Triage."""
+    mode = get_anki_mode()
+    if mode == "off":
+        return False
+    if dedup_key:
+        norm_k = dedup_key.strip().lower()
+        if _has_been_pushed_to_anki(norm_k):
+            return False
+        if any(c.get("dedup_key", "").lower() == norm_k for c in _ANKI_SESSION_BUFFER):
+            return False
+    _ANKI_SESSION_BUFFER.append({
+        "subdeck_name": subdeck_name,
+        "front_html": front_html,
+        "back_html": back_html,
+        "summary_label": summary_label,
+        "dedup_key": dedup_key.strip().lower() if dedup_key else "",
+        "tags": tags or ["DET"],
+        "audio_text": audio_text,
+        "model_name": model_name,
+        "audio_on_front": audio_on_front,
+        "priority": priority
+    })
+    return True
+
+def present_anki_triage(max_recommended=4, force_show=False):
+    """Presents the Smart Curated Triage UI at the end of a drill (or end of Coach/CAT session)."""
+    global _ANKI_SESSION_BUFFER
+    if _ANKI_DEFER_TRIAGE and not force_show:
+        return 0
+    if not _ANKI_SESSION_BUFFER:
+        return 0
+
+    mode = get_anki_mode()
+    if mode == "off":
+        _ANKI_SESSION_BUFFER = []
+        return 0
+
+    # Rank highest-value surgical cards first & cap spam
+    candidates = sorted(_ANKI_SESSION_BUFFER, key=lambda x: x.get("priority", 5), reverse=True)
+    overflow_count = max(0, len(candidates) - max_recommended)
+    curated = candidates[:max_recommended]
+    _ANKI_SESSION_BUFFER = []
+
+    if mode == "silent_strict":
+        for c in curated:
+            push_to_anki(
+                c["subdeck_name"], c["front_html"], c["back_html"],
+                tags=c["tags"], audio_text=c["audio_text"],
+                model_name=c["model_name"], audio_on_front=c["audio_on_front"]
+            )
+            _mark_pushed_to_anki(c["dedup_key"])
+        extra_msg = f" ({overflow_count} redundantes filtrados)" if overflow_count else ""
+        print(f"\n{GREEN}💎 Anki 2.0 (Filtro Rigoroso): {len(curated)} card(s) cirúrgico(s) enviado(s) em 0ms{extra_msg}!{RESET}")
+        return len(curated)
+
+    while True:
+        extra_note = f" {DIM}(+{overflow_count} menores filtrados p/ evitar sobrecarga){RESET}" if overflow_count else ""
+        print(f"\n{CYAN}┌── 💎 CURADORIA ANKI 2.0 ({len(curated)} card(s) ouro desta rodada){RESET}{extra_note}")
+        for i, c in enumerate(curated, 1):
+            m_badge = f"{MAGENTA}[Cloze]{RESET}" if c["model_name"] == "Cloze" else (f"{CYAN}[Áudio➔Frente]{RESET}" if c["audio_on_front"] else f"{GREEN}[Atômico]{RESET}")
+            print(f"{CYAN}│{RESET}  {BOLD}[{i}]{RESET} {m_badge} {c['summary_label']}")
+        print(f"{CYAN}└─────────────────────────────────────────────────────────────────────────────┘{RESET}")
+
+        if mode == "manual":
+            prompt_s = f"👉 Digite nºs p/ salvar (ex: {BOLD}1,2{RESET}), {BOLD}[T]{RESET}=Todos, {BOLD}[V]{RESET}=Ver prévia ou {GREEN}{BOLD}[ENTER]=Pular{RESET}: "
+        else:
+            prompt_s = f"👉 {GREEN}{BOLD}[ENTER]=Salvar todos ({len(curated)}){RESET} | Nºs (ex: {BOLD}1,2{RESET}) | {BOLD}[V]{RESET}=Prévia | {YELLOW}{BOLD}[N]=Pular Anki{RESET}: "
+
+        try:
+            ans = input(prompt_s).strip().lower()
+        except (KeyboardInterrupt, EOFError):
+            return 0
+
+        if ans == "v":
+            print(f"\n{DIM}── PRÉVIA RÁPIDA DOS CARDS ──{RESET}")
+            for i, c in enumerate(curated, 1):
+                clean_f = re.sub(r"<[^>]+>", " ", c["front_html"])
+                clean_f = re.sub(r"\s+", " ", clean_f).strip()[:140]
+                clean_b = re.sub(r"<[^>]+>", " ", c["back_html"])
+                clean_b = re.sub(r"\s+", " ", clean_b).strip()[:140]
+                print(f"  {BOLD}[{i}] Deck:{RESET} {c['subdeck_name']} ({c['model_name']})")
+                print(f"      {CYAN}Frente:{RESET} {clean_f}")
+                print(f"      {GREEN}Extra/Verso:{RESET} {clean_b}")
+            continue
+
+        selected = []
+        if mode == "manual":
+            if not ans or ans in ("n", "nao", "não", "no", "0"):
+                print(f"{DIM}⏭️  Nenhum card enviado ao Anki.{RESET}")
+                return 0
+            elif ans in ("t", "todos", "all", "s", "sim"):
+                selected = curated
+        else:
+            if not ans or ans in ("s", "sim", "y", "all", "t", "todos"):
+                selected = curated
+            elif ans in ("n", "nao", "não", "no", "0", "p"):
+                print(f"{DIM}⏭️  Cards desta rodada pulados (seu Anki continua enxuto!).{RESET}")
+                return 0
+
+        if not selected:
+            nums = [int(x) for x in re.findall(r"\d+", ans) if 1 <= int(x) <= len(curated)]
+            selected = [curated[idx - 1] for idx in dict.fromkeys(nums)]
+
+        if not selected:
+            print(f"{DIM}⏭️  Nenhum card selecionado.{RESET}")
+            return 0
+
+        for c in selected:
+            push_to_anki(
+                c["subdeck_name"], c["front_html"], c["back_html"],
+                tags=c["tags"], audio_text=c["audio_text"],
+                model_name=c["model_name"], audio_on_front=c["audio_on_front"]
+            )
+            _mark_pushed_to_anki(c["dedup_key"])
+        print(f"{GREEN}✓ {len(selected)} card(s) cirúrgico(s) enviado(s) ao Anki em background (0ms)!{RESET}")
+        return len(selected)
+
+def build_cloze_card_html(context_title, cloze_sentence_html, meaning_pt, rule_or_collocation_pt):
+    """Builds a minimal, high-retention 6-second Anki Cloze card."""
+    text_field = (
+        f"<div style='font-size:12px; color:#64748b; margin-bottom:8px; letter-spacing:0.4px;'>"
+        f"🎯 DET C1 · {context_title}</div>"
+        f"<div style='font-size:18px; line-height:1.65; text-align:left; background:rgba(59,130,246,0.07); "
+        f"padding:14px 16px; border-radius:8px; border-left:4px solid #3b82f6;'>"
+        f"{cloze_sentence_html}</div>"
+    )
+    extra_field = ""
+    if meaning_pt:
+        extra_field += f"<div style='font-size:15.5px; margin-top:6px;'><b>🇵🇹 Significado:</b> {meaning_pt}</div>"
+    if rule_or_collocation_pt:
+        extra_field += (
+            f"<div style='font-size:14px; margin-top:8px; padding:9px 12px; border-radius:6px; "
+            f"background:rgba(16,185,129,0.09); border-left:3px solid #10b981; text-align:left;'>"
+            f"💡 <b>Gatilho / Regência:</b> {rule_or_collocation_pt}</div>"
+        )
+    return text_field, extra_field
+
+def run_anki_deck_doctor():
+    """Audits and repairs existing 'Duolingo English Test' Anki cards (removes fake words, fixes muted dictation, upgrades placeholders)."""
+    header()
+    print(f"\n{BOLD}{CYAN}[🩺 DOUTOR ANKI 2.0 — FAXINA & REPARO CIRÚRGICO DO SEU DECK ATUAL]{RESET}\n")
+    if not is_anki_online(force=True):
+        print(f"{YELLOW}⚠️ O Anki precisa estar aberto com o AnkiConnect ativo para auditar seu deck.{RESET}")
+        if not ensure_anki_running():
+            input(f"\n{DIM}Pressione [ENTER] para voltar...{RESET}")
+            return
+
+    print(f"{CYAN}🔍 Auditando todas as notas em 'Duolingo English Test'...{RESET}")
+    all_res = anki_invoke("findNotes", query='"deck:Duolingo English Test*"')
+    all_nids = all_res.get("result") or []
+    fake_res = anki_invoke("findNotes", query='"deck:Duolingo English Test*" "Pseudo-palavra"')
+    fake_nids = fake_res.get("result") or []
+    lt_res = anki_invoke("findNotes", query='"deck:Duolingo English Test::Listen & Type"')
+    lt_nids = lt_res.get("result") or []
+    gen_res = anki_invoke("findNotes", query='"deck:Duolingo English Test*" "Palavra acadêmica de alta frequência"')
+    gen_nids = gen_res.get("result") or []
+
+    # Check muted-front Listen & Type notes
+    muted_lt_notes = []
+    if lt_nids:
+        info_res = anki_invoke("notesInfo", notes=lt_nids)
+        for n in (info_res.get("result") or []):
+            f_front = n.get("fields", {}).get("Front", {}).get("value", "")
+            f_back = n.get("fields", {}).get("Back", {}).get("value", "")
+            if "[sound:" not in f_front and "[sound:" in f_back:
+                muted_lt_notes.append(n)
+
+    # Check trivial stopword & duplicate notes in Fill in the Blanks
+    trivial_nids = []
+    dup_nids = []
+    seen_fib_w = set()
+    fib_res = anki_invoke("findNotes", query='"deck:Duolingo English Test::Fill in the Blanks"')
+    fib_nids = fib_res.get("result") or []
+    if fib_nids:
+        info_fib = anki_invoke("notesInfo", notes=fib_nids)
+        for n in (info_fib.get("result") or []):
+            back_v = n.get("fields", {}).get("Back", {}).get("value", "")
+            m_w = re.search(r"<h2[^>]*>([^<]+)</h2>", back_v)
+            if m_w:
+                w_str = m_w.group(1).strip()
+                if not is_high_value_lexical_word(w_str):
+                    trivial_nids.append((n["noteId"], w_str))
+                elif w_str.lower() in seen_fib_w:
+                    dup_nids.append((n["noteId"], w_str))
+                else:
+                    seen_fib_w.add(w_str.lower())
+
+    # Check bloated >1200-char wall-of-text notes
+    wall_notes = []
+    if all_nids:
+        info_all = anki_invoke("notesInfo", notes=all_nids).get("result") or []
+        for n in info_all:
+            b_v = n.get("fields", {}).get("Back", {}).get("value", "")
+            if len(b_v) > 1200:
+                wall_notes.append(n)
+
+    print(f"\n📊 {BOLD}DIAGNÓSTICO DO SEU ANKI ATUAL ({len(all_nids)} cards no total):{RESET}")
+    print(f"  • ❌ {RED}{BOLD}{len(fake_nids)}{RESET} card(s) de {BOLD}Pseudo-palavras falsas{RESET} (contaminam sua memória visual!)")
+    print(f"  • 🔇 {YELLOW}{BOLD}{len(muted_lt_notes)}{RESET} card(s) de {BOLD}Listen & Type com frente muda{RESET} (áudio preso no verso)")
+    print(f"  • 🗑️  {YELLOW}{BOLD}{len(trivial_nids) + len(dup_nids)}{RESET} card(s) de {BOLD}palavras triviais ou duplicadas{RESET}")
+    print(f"  • 📝 {CYAN}{BOLD}{len(gen_nids)}{RESET} card(s) antigos de C-Test com texto genérico ('Palavra acadêmica de alta frequência')")
+    print(f"  • 📜 {MAGENTA}{BOLD}{len(wall_notes)}{RESET} card(s) antigos com {BOLD}paredão de texto (>1.200 caracteres){RESET}")
+
+    if not fake_nids and not muted_lt_notes and not trivial_nids and not dup_nids and not gen_nids and not wall_notes:
+        print(f"\n{GREEN}{BOLD}✨ Seu deck do Anki já está 100% limpo, atômico e calibrado!{RESET}")
+        input(f"\n{DIM}Pressione [ENTER] para voltar...{RESET}")
+        return
+
+    print(f"\n{BOLD}O que deseja fazer agora?{RESET}")
+    print(f"  {BOLD}1){RESET} 🧹 {GREEN}{BOLD}Faxina Rápida Recomendada (0s){RESET}: Remover pseudo-palavras, triviais e duplicatas + consertar Ditado")
+    print(f"  {BOLD}2){RESET} 🚀 {MAGENTA}{BOLD}Faxina Completa + IA{RESET}: Tudo acima + enriquecer cards genéricos e enxugar paredões em cards atômicos")
+    print(f"  {BOLD}0){RESET} Cancelar e voltar")
+
+    try:
+        ch = input(f"\n{CYAN}Escolha (0-2): {RESET}").strip()
+    except (KeyboardInterrupt, EOFError):
+        return
+    if ch not in ("1", "2"):
+        return
+
+    to_delete = list(set(fake_nids + [nid for nid, _ in trivial_nids] + [nid for nid, _ in dup_nids]))
+    if to_delete:
+        anki_invoke("deleteNotes", notes=to_delete)
+        print(f"{GREEN}✓ {len(to_delete)} card(s) tóxico(s)/trivial(is) removido(s) do Anki!{RESET}")
+
+    fixed_lt = 0
+    for n in muted_lt_notes:
+        f_front = n["fields"]["Front"]["value"]
+        f_back = n["fields"]["Back"]["value"]
+        sounds = re.findall(r"\[sound:[^\]]+\]", f_back)
+        if sounds:
+            new_front = f"<div style='margin-bottom:10px;'>{sounds[0]}</div>" + f_front
+            new_back = f_back.replace(sounds[0], "")
+            anki_invoke("updateNoteFields", note={"id": n["noteId"], "fields": {"Front": new_front, "Back": new_back}})
+            fixed_lt += 1
+    if fixed_lt:
+        print(f"{GREEN}✓ {fixed_lt} card(s) de Listen & Type reparado(s) com áudio tocando na FRENTE!{RESET}")
+
+    if ch == "2" and gen_nids and get_gemini_key():
+        remaining_gen = [nid for nid in gen_nids if nid not in set(to_delete)]
+        if remaining_gen:
+            print(f"{CYAN}🤖 Enriquecendo {len(remaining_gen)} card(s) genéricos em lote via Gemini...{RESET}")
+            info_g = anki_invoke("notesInfo", notes=remaining_gen).get("result") or []
+            words_map = {}
+            for n in info_g:
+                bv = n.get("fields", {}).get("Back", {}).get("value", "")
+                mw = re.search(r"<h2[^>]*>([^<]+)</h2>", bv)
+                if mw:
+                    words_map[n["noteId"]] = (mw.group(1).strip(), bv)
+            unique_words = list(dict.fromkeys([w for w, _ in words_map.values()]))
+            enriched_dict = {}
+            # Process in batches of 20 words
+            for i in range(0, len(unique_words), 20):
+                chunk = unique_words[i:i+20]
+                p_enrich = (
+                    "For each academic English word below, provide a concise Portuguese definition (max 8 words) "
+                    "and a concrete collocation/grammar clue in Portuguese (max 15 words) for a DET C-Test flashcard.\n"
+                    f"Words: {', '.join(chunk)}\n"
+                    'Respond ONLY with valid JSON object: {"word_lowercase": {"def": "...", "clue": "..."}}'
+                )
+                raw_e = call_gemini(p_enrich, json_mode=True, max_tokens=1200)
+                if raw_e:
+                    try:
+                        m_j = re.search(r"\{.*\}", raw_e, re.DOTALL)
+                        if m_j:
+                            parsed = json.loads(m_j.group(0))
+                            for kw, kv in parsed.items():
+                                enriched_dict[kw.lower().strip()] = kv
+                    except Exception:
+                        pass
+            updated_cnt = 0
+            for nid, (w_orig, old_back) in words_map.items():
+                info_w = enriched_dict.get(w_orig.lower())
+                if info_w and isinstance(info_w, dict):
+                    d_pt = info_w.get("def", "")
+                    c_pt = info_w.get("clue", "")
+                    new_back = old_back
+                    if d_pt:
+                        new_back = new_back.replace("Palavra acadêmica de alta frequência.", d_pt)
+                    if c_pt:
+                        new_back = re.sub(r"Pista contextual: Palavra associada ao tema '[^']*'\.", c_pt, new_back)
+                    if new_back != old_back:
+                        anki_invoke("updateNoteFields", note={"id": nid, "fields": {"Back": new_back}})
+                        updated_cnt += 1
+            print(f"{GREEN}✓ {updated_cnt} card(s) enriquecido(s) com definições e collocations reais C1!{RESET}")
+
+    input(f"\n{DIM}Pressione [ENTER] para continuar...{RESET}")
 
 def wait_anki_queue(timeout=3.0):
     """Waits up to timeout seconds for background Anki uploads to finish on exit."""
@@ -599,7 +1288,42 @@ def analyze_image_with_gemini(image_path, prompt_text):
     except Exception:
         return call_gemini(prompt_text)
 
-def analyze_audio_with_gemini(audio_path, prompt_text, image_path=None, custom_sys_inst=None):
+PRODUCTION_TELEMETRY_INSTRUCTION = (
+    "\n\n[TELEMETRIA PEDAGÓGICA ESTRUTURADA — OBRIGATÓRIO AO FINAL ABSOLUTO]:\n"
+    "Logo após a tag [DET_EVAL: ...], adicione um bloco <DET_TELEMETRY> contendo APENAS JSON válido (sem markdown) "
+    "extraindo de 1 a 2 micro-correções cirúrgicas REAIS desta resposta do aluno para estudo ativo (Cloze):\n"
+    "<DET_TELEMETRY>\n"
+    "{\n"
+    '  "spoken_transcript": "se for tarefa de áudio, transcrição literal limpa do que o aluno falou; senão vazio",\n'
+    '  "error_categories": ["escolha 1 ou 2 de: preposition_collocation, morphology_affixes, articles_determiners, agreement_tense, syntax_subordination, lexical_precision, orthography_spelling, speaking_fluency"],\n'
+    '  "weakest_sentence": "a frase original mais fraca ou com erro gramatical escrita/falada pelo aluno",\n'
+    '  "surgery_goal": "instrução curta em português (máx 18 palavras) desafiando o aluno a reescrever weakest_sentence em C1",\n'
+    '  "surgery_model_c1": "reescrita C1 impecável apenas dessa frase",\n'
+    '  "micro_cards": [\n'
+    "    {\n"
+    '      "label": "erro curto do aluno ➔ forma C1 correta",\n'
+    '      "cloze_sentence": "Frase curta e natural em inglês usando {{c1::termo_ou_regencia_correta::dica_curta}}.",\n'
+    '      "meaning_pt": "Significado conciso em português",\n'
+    '      "rule_pt": "Explicação cirúrgica de 1 linha da regra/collocation",\n'
+    '      "audio_sentence": "Mesma frase limpa sem tags cloze para gerar áudio MP3"\n'
+    "    }\n"
+    "  ]\n"
+    "}\n"
+    "</DET_TELEMETRY>"
+)
+
+def _augment_production_sys_inst(base_inst):
+    """Injects Longitudinal Error DNA context + Structured Micro-Card Telemetry into production prompts."""
+    coach_ctx = get_personal_coach_context()
+    extra_coach = (
+        f"\n{coach_ctx}\nSe o aluno repetir algum erro do histórico acima (Error DNA), destaque isso explicitamente!"
+        if coach_ctx else ""
+    )
+    if "<DET_TELEMETRY>" in base_inst:
+        return base_inst + extra_coach
+    return base_inst + extra_coach + PRODUCTION_TELEMETRY_INSTRUCTION
+
+def analyze_audio_with_gemini(audio_path, prompt_text, image_path=None, custom_sys_inst=None, include_telemetry=True):
     """Analyzes user's spoken audio (and optional photo) directly via Gemini Multimodal API with fallback."""
     client = get_gemini_client()
     if not client or not os.path.exists(audio_path):
@@ -627,6 +1351,8 @@ def analyze_audio_with_gemini(audio_path, prompt_text, image_path=None, custom_s
             "IMPORTANTE: Ao final absoluto da sua mensagem, inclua obrigatoriamente a tag de pontuação no formato exato:\n"
             "[DET_EVAL: CONVERSATION=<nota_de_10_a_160>, PRODUCTION=<nota_de_10_a_160>]"
         )
+        if include_telemetry:
+            sys_inst = _augment_production_sys_inst(sys_inst)
 
         contents_list = []
         if image_path and os.path.exists(image_path):
@@ -654,7 +1380,7 @@ def analyze_audio_with_gemini(audio_path, prompt_text, image_path=None, custom_s
         return f"[Erro ao analisar áudio com Gemini: {e}]"
 
 
-def analyze_multiple_audios_with_gemini(audio_paths, prompt_text, sys_inst):
+def analyze_multiple_audios_with_gemini(audio_paths, prompt_text, sys_inst, include_telemetry=True):
     """Analyzes multiple sequential audio blocks (e.g., 3-block scaffolded speaking) in a single Gemini Multimodal call."""
     client = get_gemini_client()
     if not client:
@@ -670,7 +1396,8 @@ def analyze_multiple_audios_with_gemini(audio_paths, prompt_text, sys_inst):
                 contents_list.append(types.Part.from_bytes(data=ab, mime_type="audio/wav"))
         if not contents_list:
             return None
-        contents_list.append(f"{sys_inst}\n\nTask Prompt: {prompt_text}")
+        full_inst = _augment_production_sys_inst(sys_inst) if include_telemetry else sys_inst
+        contents_list.append(f"{full_inst}\n\nTask Prompt: {prompt_text}")
 
         for model_name in ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.1-flash-lite"]:
             try:
@@ -771,6 +1498,161 @@ def extract_writing_scores(feedback_text, default_lit=85, default_prod=80):
         val = max(10, min(160, int(m_any.group(1))))
         return val, val
     return default_lit, default_prod
+
+def _extract_spoken_transcript_fallback(feedback_text):
+    """Extracts ONLY the candidate's spoken transcript section from AI feedback when JSON telemetry is absent."""
+    if not feedback_text:
+        return ""
+    m = re.search(
+        r"TRANSCRIÇÃO[^\n]*\n+(.*?)(?:\n\s*(?:2\.|##|⚡|👁️|📝|📊|🔄|👄)|$)",
+        feedback_text,
+        re.IGNORECASE | re.DOTALL
+    )
+    if m:
+        return m.group(1).strip()
+    return ""
+
+def harvest_production_telemetry_and_cards(raw_resp, subdeck_name, task_label, tags=None, fallback_model_sentence=""):
+    """
+    Parses <DET_TELEMETRY> JSON from AI production feedback (0 extra API calls),
+    strips raw tags for clean terminal display, logs Error DNA, and stages 1-2 atomic Cloze cards!
+    """
+    if not raw_resp:
+        return "", {}
+    telemetry = {}
+    m_tel = re.search(r"<DET_TELEMETRY>\s*(\{.*?\})\s*</DET_TELEMETRY>", raw_resp, re.DOTALL | re.IGNORECASE)
+    clean_disp = re.sub(r"\s*<DET_TELEMETRY>.*?</DET_TELEMETRY>\s*", "\n", raw_resp, flags=re.DOTALL | re.IGNORECASE)
+    clean_disp = re.sub(r"\s*\[DET_EVAL:[^\]]+\]\s*", "\n", clean_disp).strip()
+
+    if m_tel:
+        try:
+            telemetry = json.loads(m_tel.group(1))
+        except Exception:
+            telemetry = {}
+
+    if not telemetry.get("spoken_transcript"):
+        telemetry["spoken_transcript"] = _extract_spoken_transcript_fallback(clean_disp)
+
+    # 1. Record Longitudinal Error DNA
+    err_cats = telemetry.get("error_categories") or []
+    micro_cards = telemetry.get("micro_cards") or []
+    sample_ex = micro_cards[0].get("label", "") if micro_cards and isinstance(micro_cards[0], dict) else ""
+    for cat in err_cats[:2]:
+        record_error_dna(str(cat).strip(), sample_ex)
+
+    # 2. Stage Surgical Atomic Cloze Micro-Cards (instead of 35-line walls of text!)
+    staged_any = False
+    for mc in micro_cards[:2]:
+        if not isinstance(mc, dict):
+            continue
+        cloze_s = str(mc.get("cloze_sentence", "")).strip()
+        label_s = str(mc.get("label", "")).strip() or task_label
+        meaning_s = str(mc.get("meaning_pt", "")).strip()
+        rule_s = str(mc.get("rule_pt", "")).strip()
+        audio_s = str(mc.get("audio_sentence", "")).strip()
+        if not cloze_s or "{{c1::" not in cloze_s:
+            continue
+        if not audio_s:
+            audio_s = re.sub(r"\{\{c1::([^:}]+)(?:::[^}]+)?\}\}", r"\1", cloze_s)
+
+        # Register the target expression in Passive->Active Mastery Ladder too
+        m_ans = re.search(r"\{\{c1::([^:}]+)", cloze_s)
+        ans_phrase = m_ans.group(1).strip() if m_ans else ""
+        if ans_phrase and is_high_value_lexical_word(ans_phrase):
+            register_lexical_exposure(ans_phrase, meaning=meaning_s or label_s, missed=True)
+
+        f_html, b_html = build_cloze_card_html(task_label, cloze_s, meaning_s, rule_s or label_s)
+        dedup = f"micro:{ans_phrase or cloze_s[:40]}"
+        short_preview = re.sub(r"\{\{c1::([^:}]+)(?:::[^}]+)?\}\}", r"[\1]", cloze_s)
+        summary = f"{BOLD}{label_s[:38]}{RESET} — \"{short_preview[:56]}\""
+        if propose_anki_card(
+            subdeck_name=subdeck_name,
+            front_html=f_html,
+            back_html=b_html,
+            summary_label=summary,
+            dedup_key=dedup,
+            tags=tags or ["DET", "DET_SurgicalUpgrade"],
+            audio_text=audio_s,
+            model_name="Cloze",
+            priority=9
+        ):
+            staged_any = True
+
+    # Fallback if AI didn't emit micro_cards: create at most 1 clean atomic sentence card (never a wall of text)
+    if not staged_any and fallback_model_sentence and len(fallback_model_sentence.split()) >= 5:
+        clean_ms = fallback_model_sentence.strip().strip('"')
+        front_a = (
+            f"<div style='font-size:12px; color:#64748b;'>🎯 DET Modelo Atômico C1 · {task_label}</div>"
+            f"<div style='font-size:16px; margin-top:8px;'>Como expressar esta ideia com estrutura C1 fluida?</div>"
+            f"<div style='margin-top:8px; color:#0284c7; font-style:italic;'>Dica: Começa com <b>\"{' '.join(clean_ms.split()[:3])}...\"</b></div>"
+        )
+        back_a = f"<div style='font-size:17px; color:#10b981; font-weight:bold; line-height:1.5;'>{clean_ms}</div>"
+        propose_anki_card(
+            subdeck_name=subdeck_name,
+            front_html=front_a,
+            back_html=back_a,
+            summary_label=f"Modelo C1: \"{clean_ms[:60]}...\"",
+            dedup_key=f"model:{clean_ms[:45]}",
+            tags=tags or ["DET"],
+            audio_text=clean_ms,
+            model_name="Basic",
+            priority=6
+        )
+
+    return clean_disp, telemetry
+
+def run_active_sentence_surgery(telemetry, context_label="Produção C1"):
+    """
+    Deliberate Practice Loop (B2 ➔ C1+): Isolates the student's single weakest sentence
+    and challenges them to actively rewrite ONLY that sentence into C1 right away.
+    """
+    if not telemetry or not isinstance(telemetry, dict):
+        return
+    weak_sent = str(telemetry.get("weakest_sentence", "")).strip()
+    goal_pt = str(telemetry.get("surgery_goal", "")).strip()
+    model_c1 = str(telemetry.get("surgery_model_c1", "")).strip()
+    err_cats = telemetry.get("error_categories") or []
+    if not weak_sent or len(weak_sent.split()) < 3:
+        return
+
+    print(f"\n{MAGENTA}┌── 🔬 CIRURGIA DE REESCRITA ATIVA ({context_label} — Salto 115 ➔ 135+ pts) ──┐{RESET}")
+    print(f"{MAGENTA}│{RESET} ❌ {BOLD}Sua frase-gargalo:{RESET} {RED}\"{weak_sent}\"{RESET}")
+    if goal_pt:
+        print(f"{MAGENTA}│{RESET} 🎯 {BOLD}Desafio C1:{RESET}       {YELLOW}{goal_pt}{RESET}")
+    print(f"{MAGENTA}└─────────────────────────────────────────────────────────────────────────────┘{RESET}")
+    try:
+        attempt = input(f"✍️  {BOLD}Reescreva esta única frase em nível C1{RESET} {DIM}(ou [ENTER] p/ ver o gabarito e seguir){RESET}:\n> ").strip()
+    except (KeyboardInterrupt, EOFError):
+        return
+
+    if not attempt:
+        if model_c1:
+            print(f"  ✨ {GREEN}{BOLD}Gabarito Cirúrgico C1:{RESET} {GREEN}\"{model_c1}\"{RESET}")
+        return
+
+    if get_gemini_key():
+        print(f"{CYAN}⚡ Avaliando sua cirurgia frase-a-frase...{RESET}")
+        surg_prompt = (
+            f"Original student sentence: \"{weak_sent}\"\n"
+            f"Target C1 goal: {goal_pt}\n"
+            f"Reference C1 model: \"{model_c1}\"\n"
+            f"Student's active rewrite attempt: \"{attempt}\"\n\n"
+            "Respond in Portuguese in AT MOST 3 concise lines:\n"
+            "1. Veredito + Salto estimado da frase (ex: 95 ➔ 135 pts C1!) e o que melhorou.\n"
+            "2. Qualquer micro-ajuste final (ou 'Impecável!').\n"
+            "3. Versão final polida de 1 frase."
+        )
+        verdict = call_gemini(surg_prompt, max_tokens=220)
+        if verdict:
+            print(f"\n{GREEN}── 🏆 RESULTADO DA CIRURGIA ──{RESET}\n{verdict.strip()}")
+            for c in err_cats[:2]:
+                record_dna_healing(str(c).strip())
+            return
+
+    if model_c1:
+        print(f"  ✓ {GREEN}Boa prática ativa! Compare com a referência C1:{RESET} {BOLD}\"{model_c1}\"{RESET}")
+        for c in err_cats[:1]:
+            record_dna_healing(str(c).strip())
 
 def compute_local_writing_breakdown(text, mission=None, target_words=80):
     """Computes an objective local DET writing breakdown and fallback score (10-160)."""
@@ -1752,8 +2634,37 @@ def run_c_test(force_ai=True):
     print(f"{BOLD}Pontuação:{RESET} {correct_count}/{total_blanks} acertos ({score_pct:.1f}%)")
 
     if mistakes_to_process:
-        mistakes_added = 0
         mistake_details = []
+
+        # Batch-enrich any missed high-value words missing real clues in ONE single fast Gemini JSON call
+        missing_clue_words = []
+        for item in mistakes_to_process:
+            fw = item["full_word"]
+            wc = re.sub(r'[^a-zA-Z]', '', fw).lower().strip()
+            has_clue = bool(test_clues.get(wc) or test_clues.get(fw) or test_clues.get(fw.lower()) or wc in WORD_DEFINITIONS)
+            if not has_clue and is_high_value_lexical_word(fw):
+                missing_clue_words.append(fw)
+
+        batch_clues = {}
+        if missing_clue_words and get_gemini_key():
+            uniq_mc = list(dict.fromkeys(missing_clue_words))
+            p_batch = (
+                f"Context topic: '{test.get('title', '')}'. For each academic word below, return a concise Portuguese meaning "
+                "(max 8 words) and a concrete C-Test deduction clue in Portuguese (collocation, preposition, or suffix rule, max 16 words).\n"
+                f"Words: {', '.join(uniq_mc)}\n"
+                'Respond ONLY with valid JSON: {"word_lower": {"def": "Tradução concisa", "clue": "Regência/sufixo para deduzir"}}'
+            )
+            raw_b = call_gemini(p_batch, json_mode=True, max_tokens=600)
+            if raw_b:
+                try:
+                    mj = re.search(r"\{.*\}", raw_b, re.DOTALL)
+                    if mj:
+                        parsed_b = json.loads(mj.group(0))
+                        for k_w, v_w in parsed_b.items():
+                            if isinstance(v_w, dict):
+                                batch_clues[k_w.lower().strip()] = v_w
+                except Exception:
+                    pass
 
         for item in mistakes_to_process:
             full_word = item["full_word"]
@@ -1763,66 +2674,91 @@ def run_c_test(force_ai=True):
             needed_len = item["needed_len"]
             w_clean = re.sub(r'[^a-zA-Z]', '', full_word).lower().strip()
 
+            # Log Error DNA pattern (morphological suffix vs collocation preposition)
+            next_tok = tokens[target_t_idx + 1][0].lower() if (target_t_idx + 1) < len(tokens) else ""
+            if next_tok in {"on", "in", "with", "to", "from", "for", "upon", "into"}:
+                record_error_dna("preposition_collocation", f"{full_word} + {next_tok}")
+            elif missing.lower() in {"tion", "sion", "ment", "ity", "ance", "ence", "ive", "ous", "ally", "ively", "ing", "ed"} or len(missing) >= 4:
+                record_error_dna("morphology_affixes", f"{prefix}[{missing}] ➔ {full_word}")
+
             raw_clue = test_clues.get(w_clean) or test_clues.get(full_word) or test_clues.get(full_word.lower()) or ""
             if " | " in raw_clue:
                 parts = raw_clue.split(" | ", 1)
                 defn = parts[0].strip()
                 rationale = parts[1].strip()
+            elif w_clean in batch_clues:
+                defn = batch_clues[w_clean].get("def", full_word)
+                rationale = batch_clues[w_clean].get("clue", "")
             elif raw_clue:
                 defn = raw_clue.strip()
-                rationale = WORD_RATIONALES.get(w_clean, f"Pista sintática/semântica no contexto de '{test['title']}'.")
+                rationale = WORD_RATIONALES.get(w_clean, f"Observe o radical '{prefix}-' e a função sintática na oração.")
             else:
-                defn = WORD_DEFINITIONS.get(w_clean, "Palavra acadêmica de alta frequência.")
-                rationale = WORD_RATIONALES.get(w_clean, f"Pista contextual: Palavra associada ao tema '{test['title']}'.")
+                defn = WORD_DEFINITIONS.get(w_clean) or ARSENAL_MAP.get(w_clean) or f"Termo acadêmico ({full_word})"
+                rationale = WORD_RATIONALES.get(w_clean, f"Radical '{prefix}-' + terminação '{missing}' ({needed_len} letras).")
 
             mistake_details.append((full_word, defn, rationale))
 
-            passage_parts = []
-            for t_idx, (p, m, pt) in enumerate(tokens):
-                if m is None:
-                    passage_parts.append(f"{p}{pt}")
-                elif t_idx == target_t_idx:
-                    blank_html = f"<b style=\"color:#0284c7; background:rgba(2,132,199,0.15); padding:2px 6px; border-radius:4px; border:1px solid rgba(2,132,199,0.4);\">{prefix}{'_' * needed_len}</b>{pt}"
-                    passage_parts.append(blank_html)
+            # Gatekeeper: ONLY stage high-value B2/C1+ words for Anki (skip trivial A1/A2/stopwords!)
+            if not is_high_value_lexical_word(full_word):
+                continue
+
+            register_lexical_exposure(full_word, meaning=defn, missed=True)
+
+            # Extract ONLY the exact sentence containing target_t_idx for a crisp 6-second Native Cloze card!
+            sent_start = 0
+            for back_i in range(target_t_idx - 1, -1, -1):
+                if "." in tokens[back_i][2] or "!" in tokens[back_i][2] or "?" in tokens[back_i][2]:
+                    sent_start = back_i + 1
+                    break
+            sent_end = len(tokens)
+            for fwd_i in range(target_t_idx, len(tokens)):
+                if "." in tokens[fwd_i][2] or "!" in tokens[fwd_i][2] or "?" in tokens[fwd_i][2]:
+                    sent_end = fwd_i + 1
+                    break
+
+            sent_cloze_parts = []
+            sent_plain_parts = []
+            for t_idx in range(sent_start, sent_end):
+                p, m, pt = tokens[t_idx]
+                full_tok = p if m is None else (p + m)
+                sent_plain_parts.append(f"{full_tok}{pt}")
+                if t_idx == target_t_idx:
+                    hint_str = f"{prefix}{'_' * needed_len} ({needed_len})"
+                    sent_cloze_parts.append(f"{{{{c1::{full_word}::{hint_str}}}}}{pt}")
                 else:
-                    passage_parts.append(f"{p}{m}{pt}")
-            passage_html = " ".join(passage_parts)
+                    sent_cloze_parts.append(f"{full_tok}{pt}")
 
-            front_context = "<b>[DET: Fill in the Blanks]</b><br>"
-            front_context += f"<span style=\"font-size:13px; opacity:0.75;\">Tópico: {test.get('title', 'Fill in the Blanks')}</span><br><br>"
-            front_context += "<div style=\"text-align:left; background:rgba(59,130,246,0.08); padding:16px; border-radius:8px; line-height:1.7; font-size:16px; border:1.5px solid rgba(59,130,246,0.25);\">"
-            if test.get("intro"):
-                front_context += f"<i>{test['intro']}</i><br><br>"
-            front_context += f"{passage_html}</div><br>"
-            front_context += f"<div style=\"font-size:15px;\">👉 Preencha a lacuna com <b>{needed_len}</b> letras: <b style=\"color:#0284c7; font-size:17px;\">{prefix}{'_' * needed_len}</b></div>"
-
-            back_content = f"<h2 style='color:#10b981; margin-bottom:8px;'>{full_word}</h2>"
-            back_content += f"<p style='font-size:16px; margin:8px 0;'><b>Significado:</b> {defn}</p>"
-            back_content += f"<p style='font-size:14px; opacity:0.85; margin:4px 0;'><b>Letras da lacuna:</b> <span style='color:#10b981; font-weight:bold;'>{missing}</span></p>"
-            back_content += f"<p style='opacity:0.7; font-size:13px; margin:4px 0;'><b>Tópico:</b> {test['title']}</p>"
-            back_content += f"""<div style="text-align:left; background:rgba(16,185,129,0.08); border-left:3.5px solid #10b981; padding:12px 16px; border-radius:6px; margin:14px 0; font-size:14.5px; line-height:1.6;">
-<div style="font-weight:bold; color:#10b981; margin-bottom:4px; font-size:14px;">💡 Por que essa palavra aqui? (Pista de Dedução)</div>
-{rationale}
-</div>"""
-
-            push_to_anki(
-                subdeck_name="Fill in the Blanks",
-                front_html=front_context,
-                back_html=back_content,
-                tags=["DET", "DET_FillInTheBlanks"],
-                audio_text=full_word
+            cloze_sentence = " ".join(sent_cloze_parts)
+            plain_sentence = " ".join(sent_plain_parts)
+            f_html, b_html = build_cloze_card_html(
+                f"C-Test · {test.get('title', 'Read & Complete')}",
+                cloze_sentence,
+                defn,
+                re.sub(r"<[^>]+>", "", rationale)
             )
-            mistakes_added += 1
+            propose_anki_card(
+                subdeck_name="Fill in the Blanks",
+                front_html=f_html,
+                back_html=b_html,
+                summary_label=f"{BOLD}{full_word}{RESET} ({defn[:34]}) — \"{plain_sentence[:52]}...\"",
+                dedup_key=f"ctest:{w_clean}",
+                tags=["DET", "DET_FillInTheBlanks", "DET_Cloze"],
+                audio_text=plain_sentence,
+                model_name="Cloze",
+                priority=8 if w_clean in ARSENAL_MAP or len(w_clean) >= 7 else 6
+            )
 
-        print(f"{YELLOW}📥 {mistakes_added} card(s) enfileirados em background para o Anki (0ms)!{RESET}")
         print(f"\n{YELLOW}{BOLD}💡 ANÁLISE PEDAGÓGICA (COMO DEDUZIR OS SEUS ERROS):{RESET}")
         print(f"{DIM}" + "-" * 75 + f"{RESET}")
         for word, defn, rat in mistake_details:
             clean_rat = re.sub(r'<[^>]+>', '', rat)
-            print(f"• {CYAN}{BOLD}{word}{RESET} ({defn}): {clean_rat}")
+            triv_tag = f" {DIM}[trivial — filtrado do Anki]{RESET}" if not is_high_value_lexical_word(word) else ""
+            print(f"• {CYAN}{BOLD}{word}{RESET} ({defn}): {clean_rat}{triv_tag}")
         print(f"{DIM}" + "-" * 75 + f"{RESET}")
+        present_anki_triage(max_recommended=4)
     else:
         print(f"{GREEN}🎉 Zero erros! Excelente domínio ortográfico e sintático.{RESET}")
+        record_dna_healing("morphology_affixes")
 
     record_skill_progress(["literacy", "comprehension"], correct_count, total_blanks)
     update_streak()
@@ -1967,28 +2903,54 @@ def run_read_select(force_ai=True):
             print(f"👉 Na verdade, '{word}' {status_str}.")
             print(f"💡 {item['def']}")
             if item["real"]:
-                record_weak_word(word)
-
-            front = f"<b>[DET: Real vs Fake Word]</b><br><br><h2 style='color:#3b82f6;'>{word}</h2><br>Essa palavra existe em inglês?"
-            back = f"<h2 style='color:{'#10b981' if item['real'] else '#ef4444'};'>{'SIM (Real)' if item['real'] else 'NÃO (Pseudo-palavra)'}</h2>"
-            back += f"<p><b>Significado/Regra:</b> {item['def']}</p>"
-            if item.get("ex"):
-                back += f"<p><b>Exemplo:</b> <i>{item['ex']}</i></p>"
-
-            audio_to_gen = word if item["real"] else None
-            push_to_anki(
-                subdeck_name="Read & Select",
-                front_html=front,
-                back_html=back,
-                tags=["DET", "DET_ReadAndSelect"],
-                audio_text=audio_to_gen
-            )
+                record_weak_word(word, meaning=item.get("def", ""))
+                if is_high_value_lexical_word(word):
+                    ex_sent = item.get("ex", "")
+                    if ex_sent and re.search(rf"\b{re.escape(word)}\b", ex_sent, re.IGNORECASE):
+                        cloze_ex = re.sub(
+                            rf"\b({re.escape(word)})\b",
+                            rf"{{{{c1::\1::{word[:3]}...}}}}",
+                            ex_sent,
+                            count=1,
+                            flags=re.IGNORECASE
+                        )
+                        f_html, b_html = build_cloze_card_html("Read & Select · Vocabulário Real C1", cloze_ex, item["def"], "Palavra acadêmica legítima da língua inglesa.")
+                        propose_anki_card(
+                            subdeck_name="Read & Select",
+                            front_html=f_html,
+                            back_html=b_html,
+                            summary_label=f"{BOLD}{word}{RESET} (Real) — {item['def'][:50]}",
+                            dedup_key=f"vocab:{word.lower()}",
+                            tags=["DET", "DET_ReadAndSelect", "DET_Cloze"],
+                            audio_text=ex_sent,
+                            model_name="Cloze",
+                            priority=7
+                        )
+                    else:
+                        front = f"<div style='font-size:12px;color:#64748b;'>🎯 DET Vocabulário Real C1</div><h2 style='color:#3b82f6;'>{word}</h2><div>Qual o significado acadêmico e uso desta palavra?</div>"
+                        back = f"<p style='font-size:16px;'><b>Significado:</b> {item['def']}</p>" + (f"<p><i>{ex_sent}</i></p>" if ex_sent else "")
+                        propose_anki_card(
+                            subdeck_name="Read & Select",
+                            front_html=front,
+                            back_html=back,
+                            summary_label=f"{BOLD}{word}{RESET} (Real) — {item['def'][:50]}",
+                            dedup_key=f"vocab:{word.lower()}",
+                            tags=["DET", "DET_ReadAndSelect"],
+                            audio_text=word,
+                            model_name="Basic",
+                            priority=7
+                        )
+            else:
+                record_error_dna("pseudo_word_trap", f"Confundiu pseudo-palavra '{word}' ({item.get('def', '')[:45]})")
+                print(f"{DIM}🛡️  Proteção Cognitiva Anki 2.0: Pseudo-palavras NÃO vão ao Anki (evita falsa familiaridade na prova!).{RESET}")
             mistakes += 1
 
     print("\n" + "=" * 55)
     print(f"{BOLD}Pontuação:{RESET} {correct}/{len(sample_words)}")
     if mistakes > 0:
-        print(f"{YELLOW}📥 {mistakes} card(s) com áudio enviados em background ao Anki!{RESET}")
+        present_anki_triage(max_recommended=4)
+    else:
+        record_dna_healing("pseudo_word_trap")
     record_skill_progress(["comprehension"], correct, len(sample_words))
     update_streak()
     input(f"\n{DIM}Pressione [ENTER] para voltar ao menu...{RESET}")
@@ -2196,12 +3158,18 @@ def run_listen_type(force_ai=True):
     acc_pct = accuracy * 100
 
     for mw in missed_words:
-        if len(mw) >= 5:
+        mw_clean = re.sub(r"[^a-zA-Z]", "", mw).lower()
+        if mw_clean in {"a", "an", "the", "to", "of", "in", "on", "for", "and"} or mw_clean.endswith(("ed", "s")):
+            record_error_dna("phonetic_linking", f"Ditado omitiu/trocou '{mw}' em '{text[:45]}...'")
+        elif len(mw_clean) >= 6:
+            record_error_dna("orthography_spelling", f"Ortografia auditiva: '{mw}'")
+        if is_high_value_lexical_word(mw):
             record_weak_word(mw)
 
     if accuracy >= 0.99:
         print(f"\n{GREEN}{BOLD}✓ Perfeito (100%)! Transcrição exata.{RESET}")
         print(f"• Tradução: {DIM}{item.get('trans', '')}{RESET}")
+        record_dna_healing("phonetic_linking")
         record_skill_progress(["comprehension", "conversation"], 1, 1)
     else:
         badge_color = GREEN if acc_pct >= 80 else (YELLOW if acc_pct >= 55 else RED)
@@ -2212,20 +3180,6 @@ def run_listen_type(force_ai=True):
         if item.get("focus"):
             print(f"• {BOLD}Foco Ortográfico:{RESET}         {YELLOW}{item.get('focus', '')}{RESET}")
 
-        defn = item.get("trans", "Ditado auditivo de alta frequência acadêmica.")
-        front = f"<b>[DET: Listen & Type]</b><br><br>Frase do teste auditivo:<br><br><i>[Ouça e transcreva mentalmente]</i><br><br><b>Foco:</b> {item.get('focus', '')}"
-        back = f"<h3 style='color:#10b981; margin-bottom:8px;'>{text}</h3>"
-        back += f"<p style='font-size:16px; margin:8px 0;'><b>Significado / Tradução:</b> {defn}</p>"
-        back += f"<p style='font-size:14px; color:#475569;'><b>Sua tentativa ({acc_pct:.0f}%):</b> {ans}</p>"
-
-        push_to_anki(
-            subdeck_name="Listen & Type",
-            front_html=front,
-            back_html=back,
-            tags=["DET", "DET_ListenAndType"],
-            audio_text=text
-        )
-        print(f"{YELLOW}📥 Card de ditado com áudio nativo enviado ao Anki em segundo plano!{RESET}")
         partial_credit = round(accuracy, 2) if accuracy >= 0.6 else 0
         record_skill_progress(["comprehension", "conversation"], partial_credit, 1)
 
@@ -2243,6 +3197,40 @@ def run_listen_type(force_ai=True):
                     print(f"{YELLOW}Quase lá! Compare novamente com: {GREEN}{text}{RESET}")
         except (KeyboardInterrupt, EOFError):
             pass
+
+        # Stage Audio-on-Front card ONLY if accuracy < 93% (avoid cluttering Anki on 1-letter typos!)
+        if accuracy < 0.93:
+            defn = item.get("trans", "")
+            missed_set = {re.sub(r"[^a-zA-Z0-9]", "", w).lower() for w in missed_words}
+            highlighted_back = " ".join([
+                f"<b style='color:#ef4444; text-decoration:underline;'>{w}</b>"
+                if re.sub(r"[^a-zA-Z0-9]", "", w).lower() in missed_set else w
+                for w in text.split()
+            ])
+            w_cnt = len(text.split())
+            front = (
+                f"<div style='font-size:12px; color:#64748b;'>🎧 DET Listen & Type · Ditado com Áudio na Frente</div>"
+                f"<div style='font-size:16px; margin-top:8px;'>Ouça o áudio acima e transcreva mentalmente (<b>{w_cnt} palavras</b>).</div>"
+                + (f"<div style='font-size:13px; color:#0284c7; margin-top:6px;'>🔎 Foco fonético: <b>{item.get('focus')}</b></div>" if item.get("focus") else "")
+            )
+            back = (
+                f"<div style='font-size:18px; color:#10b981; line-height:1.55; margin-bottom:8px;'>{highlighted_back}</div>"
+                + (f"<div style='font-size:14.5px;'><b>🇵🇹 Tradução:</b> {defn}</div>" if defn else "")
+                + f"<div style='font-size:12.5px; color:#64748b; margin-top:6px;'>Sua 1ª tentativa ({acc_pct:.0f}%): <i>{ans}</i></div>"
+            )
+            propose_anki_card(
+                subdeck_name="Listen & Type",
+                front_html=front,
+                back_html=back,
+                summary_label=f"Ditado ({acc_pct:.0f}%) — Foco: {BOLD}{', '.join(missed_words[:3])}{RESET}",
+                dedup_key=f"lt:{text[:45]}",
+                tags=["DET", "DET_ListenAndType"],
+                audio_text=text,
+                model_name="Basic",
+                audio_on_front=True,
+                priority=8
+            )
+            present_anki_triage(max_recommended=2)
 
     update_streak()
     input(f"\n{DIM}Pressione [ENTER] para voltar ao menu...{RESET}")
@@ -2463,12 +3451,18 @@ def run_writing_prompt(force_ai=True):
         else:
             ai_prompt = f"Prompt: {prompt}\n\nCandidate's Essay ({word_count} words):\n{full_text}"
 
-        ai_resp = call_gemini(ai_prompt, sys_inst)
+        ai_resp = call_gemini(ai_prompt, _augment_production_sys_inst(sys_inst))
         if ai_resp:
-            print(f"\n{BOLD}{CYAN}AVALIAÇÃO DA BANCA (GEMINI AI):{RESET}")
-            print(ai_resp)
-
             lit_score, prod_score = extract_writing_scores(ai_resp)
+            clean_resp, telemetry = harvest_production_telemetry_and_cards(
+                ai_resp,
+                subdeck_name="Writing Upgrades",
+                task_label="Interactive Writing",
+                tags=["DET", "DET_Writing", "DET_Cloze"]
+            )
+            print(f"\n{BOLD}{CYAN}AVALIAÇÃO DA BANCA (GEMINI AI):{RESET}")
+            print(clean_resp)
+
             record_skill_score("literacy", lit_score)
             record_skill_score("production", prod_score)
             scored_by_ai = True
@@ -2476,15 +3470,8 @@ def run_writing_prompt(force_ai=True):
             print(f"  • Literacy:   {CYAN}{lit_score}/160 pts{RESET}")
             print(f"  • Production: {CYAN}{prod_score}/160 pts{RESET}")
 
-            front = f"<b>[DET: Interactive Writing Upgrade]</b><br><br><b>Prompt:</b> {prompt}<br><br><b>Sua redação ({word_count} palavras):</b><br><pre>{full_text[:350]}...</pre>"
-            back = f"<h3>Feedback Oficial DET ({lit_score}/160):</h3><div style='text-align:left;'>{ai_resp.replace(chr(10), '<br>')}</div>"
-            push_to_anki(
-                subdeck_name="Writing Upgrades",
-                front_html=front,
-                back_html=back,
-                tags=["DET", "DET_Writing"]
-            )
-            print(f"\n{YELLOW}📥 Análise completa enviada ao Anki em segundo plano!{RESET}")
+            run_active_sentence_surgery(telemetry, context_label="Interactive Writing")
+            present_anki_triage(max_recommended=3)
 
     if not scored_by_ai:
         quality_score = 1 if (word_count >= 100 and len(found_connectors) >= 2) else 0
@@ -2662,15 +3649,31 @@ def _ask_mc_question(header_title, context_box, question_prompt, q_obj, anki_tag
         print(f"{DIM}Explicação: {q_obj['explanation']}{RESET}")
         if len(correct_opt.split()) == 1:
             record_weak_word(correct_opt)
-        front = f"<b>[DET: Interactive Reading - {anki_tag_suffix}]</b><br><br><i>{context_box[:400]}</i><br><br><b>Pergunta:</b> {question_prompt}"
-        back = f"<h3 style='color:#10b981;'>{correct_opt}</h3><p><b>Explicação:</b> {q_obj['explanation']}</p>"
-        push_to_anki(
-            subdeck_name="Interactive Reading",
-            front_html=front,
-            back_html=back,
-            tags=["DET", "DET_InteractiveReading"],
-            audio_text=correct_opt
-        )
+            record_error_dna("lexical_precision", f"Interactive Reading: '{correct_opt}'")
+        elif anki_tag_suffix == "CompleteThePassage":
+            record_error_dna("syntax_subordination", "Coesão entre parágrafos (Complete the Passage)")
+
+        # Stage Anki cards ONLY for transferable lexical/connector items (Stage 1), NOT passage-specific Main Idea/Title!
+        if anki_tag_suffix == "CompleteTheSentences" and len(correct_opt.split()) <= 4:
+            clean_ctx = re.sub(r"\033\[[0-9;]*m", "", context_box).strip('"')
+            lbl = q_obj.get("label", "[1]")
+            # Extract just the sentence containing lbl
+            sents = re.split(r'(?<=[.!?])\s+', clean_ctx)
+            target_sent = next((s for s in sents if lbl in s), clean_ctx)
+            cloze_sent = target_sent.replace(lbl, f"{{{{c1::{correct_opt}::lacuna C1}}}}")
+            plain_sent = target_sent.replace(lbl, correct_opt)
+            f_html, b_html = build_cloze_card_html("Interactive Reading · Complete the Sentences", cloze_sent, "", q_obj.get("explanation", ""))
+            propose_anki_card(
+                subdeck_name="Interactive Reading",
+                front_html=f_html,
+                back_html=b_html,
+                summary_label=f"{BOLD}{correct_opt}{RESET} — \"{plain_sent[:55]}...\"",
+                dedup_key=f"ir:{correct_opt.lower()}",
+                tags=["DET", "DET_InteractiveReading", "DET_Cloze"],
+                audio_text=plain_sent,
+                model_name="Cloze",
+                priority=8
+            )
         return False
 
 def run_interactive_reading(force_ai=True):
@@ -2779,7 +3782,7 @@ def run_interactive_reading(force_ai=True):
         col = GREEN if pct >= 75 else (YELLOW if pct >= 50 else RED)
         print(f"{BOLD}RESULTADO INTERACTIVE READING:{RESET} {col}{BOLD}{total_pts}/{max_pts} acertos ({pct:.0f}%){RESET}")
         if total_pts < max_pts:
-            print(f"{YELLOW}📥 Cards das etapas erradas enviados ao Anki em segundo plano!{RESET}")
+            present_anki_triage(max_recommended=3)
         record_skill_progress(["literacy", "comprehension"], total_pts, max_pts)
     else:
         # Fallback for legacy 1-question items
@@ -2947,25 +3950,58 @@ def run_vocab_drill(force_ai=True):
             print(f"{GREEN}✓ Correto!{RESET}{word_tag} - {q['explanation']}")
             correct += 1
         else:
-            print(f"{RED}✗ Incorreto.{RESET} A resposta certa era: {BOLD}{q['options'][q['answer']]}{RESET}{word_tag}")
+            corr_val = q['options'][q['answer']]
+            print(f"{RED}✗ Incorreto.{RESET} A resposta certa era: {BOLD}{corr_val}{RESET}{word_tag}")
             print(f"{DIM}Explicação: {q['explanation']}{RESET}")
             record_weak_word(q["word"])
+            if "Connector" in q_type or "Transition" in q_type:
+                record_error_dna("syntax_subordination", f"Conectivo '{q['word']}'")
+            else:
+                record_error_dna("lexical_precision", f"Vocab C1 '{q['word']}'")
 
-            front = f"<b>[DET: Vocab & Transition]</b><br><br><h3>Palavra/Conectivo: {q['word']}</h3><br>{q['question']}"
-            back = f"<h2 style='color:#10b981;'>{q['options'][q['answer']]}</h2><p><b>Regra de Uso:</b> {q['explanation']}</p>"
-            push_to_anki(
-                subdeck_name="Vocab & Connectors",
-                front_html=front,
-                back_html=back,
-                tags=["DET", "DET_Vocab"],
-                audio_text=q['options'][q['answer']]
-            )
+            # Build Cloze if question has a blank, otherwise crisp atomic card
+            if "___" in q["question"]:
+                cloze_q = re.sub(r"_{2,}", f"{{{{c1::{corr_val}::{q_type}}}}}", q["question"], count=1)
+                plain_q = re.sub(r"_{2,}", corr_val, q["question"], count=1)
+                f_html, b_html = build_cloze_card_html(f"Vocab & Transitions · {q_type}", cloze_q, "", q["explanation"])
+                propose_anki_card(
+                    subdeck_name="Vocab & Connectors",
+                    front_html=f_html,
+                    back_html=b_html,
+                    summary_label=f"{BOLD}{q['word']}{RESET} ({q_type}) — \"{plain_q[:52]}...\"",
+                    dedup_key=f"voc:{q['word'].lower()}",
+                    tags=["DET", "DET_Vocab", "DET_Cloze"],
+                    audio_text=plain_q,
+                    model_name="Cloze",
+                    priority=8
+                )
+            else:
+                front = (
+                    f"<div style='font-size:12px; color:#64748b;'>🎯 DET Vocab & Transitions · {q_type}</div>"
+                    f"<h3 style='color:#0284c7; margin:8px 0;'>{q['word']}</h3>"
+                    f"<div style='font-size:15.5px;'>{q['question']}</div>"
+                )
+                back = (
+                    f"<div style='font-size:16.5px; color:#10b981; font-weight:bold; margin-bottom:8px;'>{corr_val}</div>"
+                    f"<div style='font-size:14px;'><b>💡 Regra de Uso:</b> {q['explanation']}</div>"
+                )
+                propose_anki_card(
+                    subdeck_name="Vocab & Connectors",
+                    front_html=front,
+                    back_html=back,
+                    summary_label=f"{BOLD}{q['word']}{RESET} ({q_type}) — uso acadêmico correto",
+                    dedup_key=f"voc:{q['word'].lower()}",
+                    tags=["DET", "DET_Vocab"],
+                    audio_text=corr_val,
+                    model_name="Basic",
+                    priority=7
+                )
             mistakes += 1
 
     print("\n" + "=" * 45)
     print(f"{BOLD}Pontuação:{RESET} {correct}/{len(questions)}")
     if mistakes > 0:
-        print(f"{YELLOW}📥 {mistakes} card(s) com áudio enviados ao Anki em segundo plano!{RESET}")
+        present_anki_triage(max_recommended=3)
     record_skill_progress(["literacy"], correct, len(questions))
     update_streak()
     input(f"\n{DIM}Pressione [ENTER] para voltar ao menu...{RESET}")
@@ -3161,7 +4197,7 @@ def _offer_speaking_second_shot(prompt, ai_feedback, photo_path=None):
                         "2. 🎯 Precisão Fonética (0 a 100%) e palavras que precisam de ajuste (com pronúncia figurada para brasileiros)\n"
                         "3. ⚡ Ritmo, linking sounds e entonação."
                     )
-                    sh_fb = analyze_audio_with_gemini(sh_path, f"Target Sentence: {target_s}", custom_sys_inst=sh_sys)
+                    sh_fb = analyze_audio_with_gemini(sh_path, f"Target Sentence: {target_s}", custom_sys_inst=sh_sys, include_telemetry=False)
                     if sh_fb:
                         print(f"\n{GREEN}── FEEDBACK DE SHADOWING ──{RESET}\n{sh_fb}")
         elif act == "r":
@@ -3173,13 +4209,16 @@ def _offer_speaking_second_shot(prompt, ai_feedback, photo_path=None):
                     ss_fb = analyze_audio_with_gemini(
                         ss_path,
                         f"SECOND SHOT ATTEMPT for prompt: {prompt}",
-                        image_path=photo_path
+                        image_path=photo_path,
+                        include_telemetry=False
                     )
                     if ss_fb:
-                        print(f"\n{BOLD}{GREEN}🏆 AVALIAÇÃO DO SEU SECOND SHOT:{RESET}\n{ss_fb}")
+                        clean_ss = re.sub(r"\s*\[DET_EVAL:[^\]]+\]\s*", "\n", ss_fb).strip()
+                        print(f"\n{BOLD}{GREEN}🏆 AVALIAÇÃO DO SEU SECOND SHOT:{RESET}\n{clean_ss}")
                         c_sc, p_sc = extract_eval_scores(ss_fb, default_conv=90, default_prod=90)
                         record_skill_score("conversation", c_sc)
                         record_skill_score("production", p_sc)
+                        record_dna_healing("speaking_fluency")
                         print_speaking_coach_scorecard(c_sc, p_sc, mode_label="SECOND SHOT (REFINAMENTO)")
 
 
@@ -3207,9 +4246,9 @@ def run_speak_about_photo_official():
 
     photo_path = os.path.join(PHOTOS_DIR, chosen_file)
     photo_title = chosen_file.rsplit(".", 1)[0].replace("_", " ").title()
-    mission = get_c1_lexical_mission(3)
+    mission = get_c1_lexical_mission(3, modality="speaking")
 
-    print_c1_mission_banner(mission)
+    print_c1_mission_banner(mission, modality="speaking")
     print(f"{BOLD}📐 Dica de Estrutura T-I-T para falar por 90s sem travar:{RESET}")
     print(f"  • {GREEN}[T]{RESET} This photograph captures a candid scene of [quem/o quê + -ing] in [ambiente]...")
     print(f"  • {GREEN}[I]{RESET} In the foreground, we can observe [...], whereas the background reveals [...]")
@@ -3273,25 +4312,25 @@ def run_speak_about_photo_official():
             custom_sys_inst=photo_sys
         )
         if ai_feedback:
-            print(f"\n{BOLD}{CYAN}AVALIAÇÃO MULTIMODAL (FOTO + VOZ — SPEAK ABOUT THE PHOTO):{RESET}")
-            print(ai_feedback)
-            evaluate_c1_mission_and_cliches(ai_feedback, mission)
-
             conv_score, prod_score = extract_eval_scores(ai_feedback)
-            record_skill_score("conversation", conv_score)
-            record_skill_score("production", prod_score)
-            print_speaking_coach_scorecard(conv_score, prod_score, mode_label="SPEAK ABOUT THE PHOTO (90s)")
-
             model_s = _extract_speak_model_sentence(ai_feedback)
-            push_to_anki(
+            clean_fb, telemetry = harvest_production_telemetry_and_cards(
+                ai_feedback,
                 subdeck_name="Speaking Feedback",
-                front_html=f"<b>[DET: Speak About the Photo]</b><br><br><b>Tema da Foto:</b> {photo_title}",
-                back_html=f"<h3>Análise Multimodal ({conv_score}/160):</h3><div style='text-align:left;'>{ai_feedback.replace(chr(10), '<br>')}</div>",
-                tags=["DET", "DET_SpeakPhoto"],
-                audio_text=model_s or None
+                task_label=f"Speak Photo · {photo_title}",
+                tags=["DET", "DET_SpeakPhoto", "DET_Cloze"],
+                fallback_model_sentence=model_s
             )
-            print(f"\n{YELLOW}📥 Card com feedback e áudio modelo enviado ao Anki!{RESET}")
-            _offer_speaking_second_shot(f"Speak About the Photo: {photo_title}", ai_feedback, photo_path=photo_path)
+            print(f"\n{BOLD}{CYAN}AVALIAÇÃO MULTIMODAL (FOTO + VOZ — SPEAK ABOUT THE PHOTO):{RESET}")
+            print(clean_fb)
+            evaluate_c1_mission_and_cliches(telemetry.get("spoken_transcript", ""), mission, modality="speaking")
+
+            if conv_score > 15:
+                record_skill_score("conversation", conv_score)
+                record_skill_score("production", prod_score)
+            print_speaking_coach_scorecard(conv_score, prod_score, mode_label="SPEAK ABOUT THE PHOTO (90s)")
+            present_anki_triage(max_recommended=2)
+            _offer_speaking_second_shot(f"Speak About the Photo: {photo_title}", clean_fb, photo_path=photo_path)
 
     update_streak()
     input(f"\n{DIM}Pressione [ENTER] para voltar ao menu...{RESET}")
@@ -3336,9 +4375,9 @@ def run_speaking_drill(force_ai=True):
         prompt = get_random_speaking_prompt_pool()
 
     mark_item_seen("speaking", prompt)
-    mission = get_c1_lexical_mission(3)
+    mission = get_c1_lexical_mission(3, modality="speaking")
     print()
-    print_c1_mission_banner(mission)
+    print_c1_mission_banner(mission, modality="speaking")
 
     if blind_audio_mode:
         print(f"{BOLD}{YELLOW}🎧 MODO LISTEN, THEN SPEAK (Pergunta Cega em Áudio):{RESET}")
@@ -3385,27 +4424,25 @@ def run_speaking_drill(force_ai=True):
         print(f"\n{CYAN}🤖 Enviando seu áudio para a IA do Google Gemini (Análise Multimodal)...{RESET}")
         ai_feedback = analyze_audio_with_gemini(audio_rec_path, prompt)
         if ai_feedback:
-            print(f"\n{BOLD}{CYAN}AVALIAÇÃO DA BANCA DET (SPEAKING):{RESET}")
-            print(ai_feedback)
-            evaluate_c1_mission_and_cliches(ai_feedback, mission)
-
-            model_s = _extract_speak_model_sentence(ai_feedback)
-            front = f"<b>[DET: Speaking Simulator]</b><br><br><b>Pergunta:</b> {prompt}<br><br><i>[Feedback da sua fala]</i>"
-            back = f"<h3>Análise da IA:</h3><div style='text-align:left;'>{ai_feedback.replace(chr(10), '<br>')}</div>"
-            push_to_anki(
-                subdeck_name="Speaking Feedback",
-                front_html=front,
-                back_html=back,
-                tags=["DET", "DET_Speaking"],
-                audio_text=model_s or None
-            )
-            print(f"\n{YELLOW}📥 Análise de fala enviada ao Anki em segundo plano!{RESET}")
-
             conv_score, prod_score = extract_eval_scores(ai_feedback)
-            record_skill_score("conversation", conv_score)
-            record_skill_score("production", prod_score)
+            model_s = _extract_speak_model_sentence(ai_feedback)
+            clean_fb, telemetry = harvest_production_telemetry_and_cards(
+                ai_feedback,
+                subdeck_name="Speaking Feedback",
+                task_label="Speaking Simulator (90s)",
+                tags=["DET", "DET_Speaking", "DET_Cloze"],
+                fallback_model_sentence=model_s
+            )
+            print(f"\n{BOLD}{CYAN}AVALIAÇÃO DA BANCA DET (SPEAKING):{RESET}")
+            print(clean_fb)
+            evaluate_c1_mission_and_cliches(telemetry.get("spoken_transcript", ""), mission, modality="speaking")
+
+            if conv_score > 15:
+                record_skill_score("conversation", conv_score)
+                record_skill_score("production", prod_score)
             print_speaking_coach_scorecard(conv_score, prod_score, mode_label="SPEAKING SIMULATOR (90s)")
-            _offer_speaking_second_shot(prompt, ai_feedback)
+            present_anki_triage(max_recommended=2)
+            _offer_speaking_second_shot(prompt, clean_fb)
         else:
             record_skill_progress(["conversation", "production"], 0, 1)
     else:
@@ -3711,23 +4748,10 @@ def run_photo_writing():
             f"[DET_EVAL: LITERACY=<nota_de_10_a_160>, PRODUCTION=<nota_de_10_a_160>]"
         )
 
-        resp = analyze_image_with_gemini(photo_path, prompt)
+        resp = analyze_image_with_gemini(photo_path, _augment_production_sys_inst(prompt))
         if resp:
-            print(f"\n{GREEN}{BOLD}═════════════════════════════════════════════════════════════════{RESET}")
-            print(f"{GREEN}{BOLD}📋 AVALIAÇÃO MULTIMODAL DET & DESENVOLVIMENTO DA IMAGEM:{RESET}")
-            print(f"{GREEN}{BOLD}═════════════════════════════════════════════════════════════════{RESET}\n")
-            print(resp)
-            print(f"\n{GREEN}{BOLD}═════════════════════════════════════════════════════════════════{RESET}\n")
-
             lit_score, prod_score = extract_writing_scores(resp)
-            record_skill_score("literacy", lit_score)
-            record_skill_score("production", prod_score)
-            scored_by_ai = True
-            print(f"{BOLD}📊 Subscores Oficiais Registrados no Dashboard DET:{RESET}")
-            print(f"  • Literacy:   {CYAN}{lit_score}/160 pts{RESET}")
-            print(f"  • Production: {CYAN}{prod_score}/160 pts{RESET}\n")
-
-            audio_text = user_input
+            audio_text = ""
             lines = resp.split("\n")
             for i, line in enumerate(lines):
                 if "VERSÃO REFINADA" in line.upper() or "MODELO" in line.upper():
@@ -3738,33 +4762,28 @@ def run_photo_writing():
                             break
                     break
 
-            front = (
-                f"<b>[DET: Write About the Photo]</b><br><br>"
-                f"📸 <b>Cenário:</b> {photo_title} (<i>{scene_type}</i>)<br><br>"
-                f"<b>Sua resposta:</b> {user_input}"
-            )
-            back = (
-                f"<h3>Análise Multimodal ({lit_score}/160):</h3>"
-                f"<div style='text-align: left; font-size: 15px; line-height: 1.5;'>"
-                f"{resp.replace(chr(10), '<br>')}"
-                f"</div>"
-            )
-            push_to_anki(
+            clean_resp, telemetry = harvest_production_telemetry_and_cards(
+                resp,
                 subdeck_name="Writing Upgrades",
-                front_html=front,
-                back_html=back,
-                tags=["DET", "DET_Photo", "WriteAboutPhoto"],
-                audio_text=audio_text
+                task_label=f"Write About Photo · {photo_title}",
+                tags=["DET", "DET_Photo", "WriteAboutPhoto", "DET_Cloze"],
+                fallback_model_sentence=audio_text
             )
-            print(f"{YELLOW}📥 Card de enriquecimento com áudio C1 enviado ao Anki em segundo plano!{RESET}")
+            print(f"\n{GREEN}{BOLD}═════════════════════════════════════════════════════════════════{RESET}")
+            print(f"{GREEN}{BOLD}📋 AVALIAÇÃO MULTIMODAL DET & DESENVOLVIMENTO DA IMAGEM:{RESET}")
+            print(f"{GREEN}{BOLD}═════════════════════════════════════════════════════════════════{RESET}\n")
+            print(clean_resp)
+            print(f"\n{GREEN}{BOLD}═════════════════════════════════════════════════════════════════{RESET}\n")
 
-            # Frente 2: Active Recall C1 Rewrite
-            try:
-                rewrite = input(f"\n{MAGENTA}{BOLD}✍️  FIXAÇÃO ATIVA C1:{RESET} Reescreva 1 frase aplicando um upgrade sugerido (ou [ENTER] para pular): ").strip()
-                if rewrite:
-                    print(f"{GREEN}✓ Excelente prática de consolidação ativa ({len(rewrite.split())} palavras)!{RESET}")
-            except (KeyboardInterrupt, EOFError):
-                pass
+            record_skill_score("literacy", lit_score)
+            record_skill_score("production", prod_score)
+            scored_by_ai = True
+            print(f"{BOLD}📊 Subscores Oficiais Registrados no Dashboard DET:{RESET}")
+            print(f"  • Literacy:   {CYAN}{lit_score}/160 pts{RESET}")
+            print(f"  • Production: {CYAN}{prod_score}/160 pts{RESET}")
+
+            run_active_sentence_surgery(telemetry, context_label="Write About the Photo")
+            present_anki_triage(max_recommended=2)
     elif words <= 4:
         print(f"{YELLOW}⚠️ Resposta muito curta para análise aprofundada (escreva pelo menos 1 frase completa).{RESET}")
 
@@ -4016,27 +5035,26 @@ def run_interactive_listening(force_ai=True):
             "Ao final absoluto, inclua obrigatoriamente:\n"
             "[DET_EVAL: CONVERSATION=<nota_de_10_a_160>, PRODUCTION=<nota_de_10_a_160>]"
         )
-        ai_fb = call_gemini(eval_prompt)
+        ai_fb = call_gemini(_augment_production_sys_inst(eval_prompt))
         if ai_fb:
-            print(f"\n{BOLD}{CYAN}AVALIAÇÃO DO RESUMO (GEMINI AI):{RESET}")
-            print(ai_fb)
             c_sc, p_sc = extract_eval_scores(ai_fb, default_conv=90, default_prod=90)
+            clean_fb, telemetry = harvest_production_telemetry_and_cards(
+                ai_fb,
+                subdeck_name="Interactive Listening",
+                task_label="Summarize the Conversation (75s)",
+                tags=["DET", "DET_InteractiveListening", "DET_Cloze"],
+                fallback_model_sentence=item["model_summary"]
+            )
+            print(f"\n{BOLD}{CYAN}AVALIAÇÃO DO RESUMO (GEMINI AI):{RESET}")
+            print(clean_fb)
             record_skill_score("conversation", c_sc)
             record_skill_score("production", p_sc)
             print(f"\n{BOLD}📊 Subscores Oficiais Registrados no Dashboard DET:{RESET}")
             print(f"  • Conversation: {CYAN}{c_sc}/160 pts{RESET} (Turnos: {correct_turns}/{total_turns})")
             print(f"  • Production:   {CYAN}{p_sc}/160 pts{RESET}")
 
-            front = f"<b>[DET: Summarize the Conversation (75s)]</b><br><br><b>Cenário:</b> {item['scenario']}<br><br><b>Seu resumo:</b> {summary_input}"
-            back = f"<h3>Modelo C1 Oficial:</h3><p style='color:#10b981;'><i>{item['model_summary']}</i></p><hr><div>{ai_fb.replace(chr(10), '<br>')}</div>"
-            push_to_anki(
-                subdeck_name="Interactive Listening",
-                front_html=front,
-                back_html=back,
-                tags=["DET", "DET_InteractiveListening"],
-                audio_text=item["model_summary"]
-            )
-            print(f"{YELLOW}📥 Card com modelo C1 e áudio enviado ao Anki em segundo plano!{RESET}")
+            run_active_sentence_surgery(telemetry, context_label="Summarize the Conversation")
+            present_anki_triage(max_recommended=2)
     else:
         print(f"\n{GREEN}{BOLD}✨ MODELO DE RESUMO C1 OFICIAL:{RESET}")
         print(f"\"{item['model_summary']}\"")
@@ -4158,43 +5176,35 @@ def _run_scaffolded_essay_coach():
         )
         numbered_draft = "\n".join([f"Sentence {i+1}: {s}" for i, s in enumerate(user_sentences)])
         ai_prompt = f"Prompt: {prompt}\n\nStudent's 4 Scaffolded Sentences:\n{numbered_draft}"
-        ai_resp = call_gemini(ai_prompt, sys_inst)
+        ai_resp = call_gemini(ai_prompt, _augment_production_sys_inst(sys_inst))
         if ai_resp:
-            print(f"\n{BOLD}{GREEN}══════════════════════════════════════════════════════════════════════{RESET}")
-            print(f"{BOLD}{GREEN}🎓 COACHING FRASE POR FRASE (SEU RASCUNHO ➔ B2 ➔ C1):{RESET}")
-            print(f"{BOLD}{GREEN}══════════════════════════════════════════════════════════════════════{RESET}\n")
-            print(ai_resp)
-
             lit_score, prod_score = extract_writing_scores(
                 ai_resp,
                 default_lit=breakdown["local_lit"],
                 default_prod=breakdown["local_prod"]
             )
-            record_skill_score("literacy", lit_score)
-            record_skill_score("production", prod_score)
-            print_writing_coach_scorecard(lit_score, prod_score, breakdown, mode_label="REDAÇÃO 4 FRASES")
-            scored_by_ai = True
-
             rewrite_target = ""
             for line in ai_resp.splitlines():
                 if "REWRITE_TARGET:" in line:
                     rewrite_target = line.split("REWRITE_TARGET:", 1)[1].strip().strip('"')
                     break
 
-            front = (
-                f"<b>[DET Writing Coach: 4-Sentence Builder]</b><br><br>"
-                f"<b>Prompt:</b> {prompt}<br><br>"
-                f"<b>Seu Rascunho ({word_count} palavras):</b><br><pre>{full_draft}</pre>"
-            )
-            back = f"<h3>Upgrade Frase a Frase ({lit_score}/160):</h3><div style='text-align:left;'>{ai_resp.replace(chr(10), '<br>')}</div>"
-            push_to_anki(
+            clean_resp, _ = harvest_production_telemetry_and_cards(
+                ai_resp,
                 subdeck_name="Writing Upgrades",
-                front_html=front,
-                back_html=back,
-                tags=["DET", "DET_WritingCoach"],
-                audio_text=rewrite_target or None
+                task_label="Writing Coach · 4 Frases",
+                tags=["DET", "DET_WritingCoach", "DET_Cloze"],
+                fallback_model_sentence=rewrite_target
             )
-            print(f"\n{YELLOW}📥 Card com o upgrade frase por frase enviado ao Anki em segundo plano!{RESET}")
+            print(f"\n{BOLD}{GREEN}══════════════════════════════════════════════════════════════════════{RESET}")
+            print(f"{BOLD}{GREEN}🎓 COACHING FRASE POR FRASE (SEU RASCUNHO ➔ B2 ➔ C1):{RESET}")
+            print(f"{BOLD}{GREEN}══════════════════════════════════════════════════════════════════════{RESET}\n")
+            print(clean_resp)
+
+            record_skill_score("literacy", lit_score)
+            record_skill_score("production", prod_score)
+            print_writing_coach_scorecard(lit_score, prod_score, breakdown, mode_label="REDAÇÃO 4 FRASES")
+            scored_by_ai = True
 
             # Active Motor Memory Consolidation
             print(f"\n{MAGENTA}┌── ✍️  PASSO FINAL: MEMÓRIA MOTORA (CONSOLIDAÇÃO ATIVA) ───────────────┐{RESET}")
@@ -4210,6 +5220,7 @@ def _run_scaffolded_essay_coach():
                     print(f"  {GREEN}{BOLD}✓ Excelente! Você acabou de treinar a memória muscular da estrutura C1!{RESET}")
             except (KeyboardInterrupt, EOFError):
                 pass
+            present_anki_triage(max_recommended=2)
 
     if not scored_by_ai:
         lit_score, prod_score = breakdown["local_lit"], breakdown["local_prod"]
@@ -4244,9 +5255,9 @@ def _run_scaffolded_photo_coach():
 
     photo_path = os.path.join(PHOTOS_DIR, chosen_file)
     photo_title = chosen_file.rsplit(".", 1)[0].replace("_", " ").title()
-    mission = get_c1_lexical_mission(3)
+    mission = get_c1_lexical_mission(3, modality="writing")
 
-    print_c1_mission_banner(mission)
+    print_c1_mission_banner(mission, modality="writing")
     input(f"{GREEN}Pressione [ENTER] para abrir a foto (sem limite de tempo) e construir as 3 frases...{RESET}")
 
     viewer_candidates = [
@@ -4331,35 +5342,34 @@ def _run_scaffolded_photo_coach():
             f"3. 🎯 Coloque a melhor frase C1 sozinha após o marcador EXATO 'REWRITE_TARGET: '.\n"
             f"4. Inclua ao final: [DET_EVAL: LITERACY=<nota_de_10_a_160>, PRODUCTION=<nota_de_10_a_160>]"
         )
-        resp = analyze_image_with_gemini(photo_path, prompt)
+        resp = analyze_image_with_gemini(photo_path, _augment_production_sys_inst(prompt))
         if resp:
-            print(f"\n{GREEN}{BOLD}══════════════════════════════════════════════════════════════════════{RESET}")
-            print(resp)
-            print(f"{GREEN}{BOLD}══════════════════════════════════════════════════════════════════════{RESET}\n")
-
             lit_score, prod_score = extract_writing_scores(
                 resp,
                 default_lit=breakdown["local_lit"],
                 default_prod=breakdown["local_prod"]
             )
-            record_skill_score("literacy", lit_score)
-            record_skill_score("production", prod_score)
-            print_writing_coach_scorecard(lit_score, prod_score, breakdown, mode_label="FOTO 3 FRASES")
-            scored_by_ai = True
-
             rewrite_target = ""
             for line in resp.splitlines():
                 if "REWRITE_TARGET:" in line:
                     rewrite_target = line.split("REWRITE_TARGET:", 1)[1].strip().strip('"')
                     break
 
-            push_to_anki(
+            clean_resp, _ = harvest_production_telemetry_and_cards(
+                resp,
                 subdeck_name="Writing Upgrades",
-                front_html=f"<b>[DET Photo Coach: 3-Sentence Formula]</b><br><br><b>Foto:</b> {photo_title}<br><br><b>Seu Rascunho:</b> {full_desc}",
-                back_html=f"<h3>Coaching Multimodal ({lit_score}/160):</h3><div style='text-align:left;'>{resp.replace(chr(10), '<br>')}</div>",
-                tags=["DET", "DET_PhotoCoach"],
-                audio_text=rewrite_target or full_desc
+                task_label=f"Photo Coach · {photo_title}",
+                tags=["DET", "DET_PhotoCoach", "DET_Cloze"],
+                fallback_model_sentence=rewrite_target
             )
+            print(f"\n{GREEN}{BOLD}══════════════════════════════════════════════════════════════════════{RESET}")
+            print(clean_resp)
+            print(f"{GREEN}{BOLD}══════════════════════════════════════════════════════════════════════{RESET}\n")
+
+            record_skill_score("literacy", lit_score)
+            record_skill_score("production", prod_score)
+            print_writing_coach_scorecard(lit_score, prod_score, breakdown, mode_label="FOTO 3 FRASES")
+            scored_by_ai = True
 
             if rewrite_target:
                 print(f"\n{MAGENTA}✍️  FIXAÇÃO ATIVA:{RESET} Redigite a frase C1 abaixo para gravar na memória motora:")
@@ -4370,6 +5380,7 @@ def _run_scaffolded_photo_coach():
                         print(f"{GREEN}✓ Perfeito! Estrutura visual fixada!{RESET}")
                 except (KeyboardInterrupt, EOFError):
                     pass
+            present_anki_triage(max_recommended=2)
 
     if not scored_by_ai:
         lit_score, prod_score = breakdown["local_lit"], breakdown["local_prod"]
@@ -4434,25 +5445,33 @@ def _run_pt_to_c1_bridge_coach():
                     break
 
             if rewrite_target:
-                push_to_anki(
-                    subdeck_name="Writing Upgrades",
-                    front_html=f"<b>[DET Idea Bridge: Como expressar em Inglês B2/C1?]</b><br><br>💭 <b>Ideia:</b> {raw_idea}",
-                    back_html=f"<div style='text-align:left;'>{resp.replace(chr(10), '<br>')}</div>",
-                    tags=["DET", "DET_IdeaBridge"],
-                    audio_text=rewrite_target
+                front_ib = (
+                    f"<div style='font-size:12px; color:#64748b;'>🌉 DET Idea Bridge · PT/B1 ➔ C1</div>"
+                    f"<div style='font-size:16px; margin-top:8px;'>💭 <b>Como expressar em Inglês C1:</b><br>\"{raw_idea}\"</div>"
                 )
-                print(f"{YELLOW}📥 Expressão e áudio salvos automaticamente no seu Anki!{RESET}")
+                back_ib = f"<div style='font-size:17.5px; color:#10b981; font-weight:bold; line-height:1.5;'>{rewrite_target}</div>"
+                propose_anki_card(
+                    subdeck_name="Writing Upgrades",
+                    front_html=front_ib,
+                    back_html=back_ib,
+                    summary_label=f"Ponte C1: \"{raw_idea[:28]}...\" ➔ \"{rewrite_target[:40]}...\"",
+                    dedup_key=f"bridge:{rewrite_target[:40]}",
+                    tags=["DET", "DET_IdeaBridge"],
+                    audio_text=rewrite_target,
+                    model_name="Basic",
+                    priority=8
+                )
                 speak_text(rewrite_target)
                 try:
                     practice = input(f"\n✍️  {BOLD}Treine digitar a frase em inglês para fixar:{RESET}\n   🎯 {GREEN}{rewrite_target}{RESET}\n   ⌨️  > ").strip()
                     if practice:
-                        # Accuracy check on motor practice
                         sim_words = set(re.findall(r'\w+', practice.lower()))
                         tgt_words = set(re.findall(r'\w+', rewrite_target.lower()))
                         overlap = int((len(sim_words & tgt_words) / max(1, len(tgt_words))) * 100)
                         print(f"   {GREEN}✓ Ótimo! Precisão da fixação motora: {BOLD}{overlap}%{RESET}{GREEN} — estrutura C1 ativada!{RESET}\n")
                 except (KeyboardInterrupt, EOFError):
                     break
+                present_anki_triage(max_recommended=2)
 
 
 # ==============================================================================
@@ -5003,10 +6022,10 @@ def _run_scaffolded_speaking_coach():
         prompt = get_random_speaking_prompt_pool()
     mark_item_seen("speaking", prompt)
 
-    mission = get_c1_lexical_mission(3)
+    mission = get_c1_lexical_mission(3, modality="speaking")
     print(f"{BOLD}TEMA DE FALA:{RESET}")
     print(f"{YELLOW}{prompt}{RESET}\n")
-    print_c1_mission_banner(mission)
+    print_c1_mission_banner(mission, modality="speaking")
 
     try:
         hear_opt = input(f"{CYAN}🔊 Deseja ouvir a pergunta falada antes de começar? [s/N]: {RESET}").strip().lower()
@@ -5084,27 +6103,27 @@ def _run_scaffolded_speaking_coach():
         )
         ai_resp = analyze_multiple_audios_with_gemini(recorded_paths, prompt, sys_inst)
         if ai_resp:
+            conv_score, prod_score = extract_eval_scores(ai_resp, default_conv=80, default_prod=80)
+            model_s = _extract_speak_model_sentence(ai_resp)
+            clean_resp, telemetry = harvest_production_telemetry_and_cards(
+                ai_resp,
+                subdeck_name="Speaking Feedback",
+                task_label="Speaking Coach · 3 Blocos",
+                tags=["DET", "DET_SpeakingCoach", "DET_Cloze"],
+                fallback_model_sentence=model_s
+            )
             print(f"\n{BOLD}{MAGENTA}══════════════════════════════════════════════════════════════════════{RESET}")
             print(f"{BOLD}{MAGENTA}🎓 COACHING DE FALA BLOCO A BLOCO (SUA VOZ ➔ B2 ➔ C1):{RESET}")
             print(f"{BOLD}{MAGENTA}══════════════════════════════════════════════════════════════════════{RESET}\n")
-            print(ai_resp)
-            evaluate_c1_mission_and_cliches(ai_resp, mission)
+            print(clean_resp)
+            evaluate_c1_mission_and_cliches(telemetry.get("spoken_transcript", ""), mission, modality="speaking")
 
-            conv_score, prod_score = extract_eval_scores(ai_resp, default_conv=80, default_prod=80)
-            record_skill_score("conversation", conv_score)
-            record_skill_score("production", prod_score)
+            if conv_score > 15:
+                record_skill_score("conversation", conv_score)
+                record_skill_score("production", prod_score)
             print_speaking_coach_scorecard(conv_score, prod_score, mode_label="FALA EM 3 BLOCOS")
-
-            model_s = _extract_speak_model_sentence(ai_resp)
-            push_to_anki(
-                subdeck_name="Speaking Feedback",
-                front_html=f"<b>[DET Speaking Coach: 3-Block Builder]</b><br><br><b>Prompt:</b> {prompt}",
-                back_html=f"<h3>Upgrade Bloco a Bloco ({conv_score}/160):</h3><div style='text-align:left;'>{ai_resp.replace(chr(10), '<br>')}</div>",
-                tags=["DET", "DET_SpeakingCoach"],
-                audio_text=model_s or None
-            )
-            print(f"\n{YELLOW}📥 Card de fala + áudio nativo enviado ao Anki em segundo plano!{RESET}")
-            _offer_speaking_second_shot(prompt, ai_resp)
+            present_anki_triage(max_recommended=2)
+            _offer_speaking_second_shot(prompt, clean_resp)
 
     update_streak()
     input(f"\n{DIM}Pressione [ENTER] para voltar...{RESET}")
@@ -5134,9 +6153,9 @@ def _run_scaffolded_photo_speaking_coach():
 
     photo_path = os.path.join(PHOTOS_DIR, chosen_file)
     photo_title = chosen_file.rsplit(".", 1)[0].replace("_", " ").title()
-    mission = get_c1_lexical_mission(3)
+    mission = get_c1_lexical_mission(3, modality="speaking")
 
-    print_c1_mission_banner(mission)
+    print_c1_mission_banner(mission, modality="speaking")
     print(f"{BOLD}📐 SEU ROTEIRO VISUAL T-I-T (Fale olhando para este esqueleto):{RESET}")
     print(f"  1️⃣  {GREEN}{BOLD}[T] Visão Geral:{RESET}    \"This photograph captures a candid scene of [quem/o quê + -ing] in [lugar]...\"")
     print(f"  2️⃣  {GREEN}{BOLD}[I] Planos:{RESET}         \"In the foreground, we can observe [frente], whereas the background reveals [fundo]...\"")
@@ -5197,25 +6216,26 @@ def _run_scaffolded_photo_speaking_coach():
             custom_sys_inst=sys_inst
         )
         if ai_resp:
-            print(f"\n{BOLD}{MAGENTA}══════════════════════════════════════════════════════════════════════{RESET}")
-            print(ai_resp)
-            print(f"{BOLD}{MAGENTA}══════════════════════════════════════════════════════════════════════{RESET}\n")
-            evaluate_c1_mission_and_cliches(ai_resp, mission)
-
             conv_score, prod_score = extract_eval_scores(ai_resp, default_conv=85, default_prod=85)
-            record_skill_score("conversation", conv_score)
-            record_skill_score("production", prod_score)
-            print_speaking_coach_scorecard(conv_score, prod_score, mode_label="FOTO T-I-T FALADA")
-
             model_s = _extract_speak_model_sentence(ai_resp)
-            push_to_anki(
+            clean_resp, telemetry = harvest_production_telemetry_and_cards(
+                ai_resp,
                 subdeck_name="Speaking Feedback",
-                front_html=f"<b>[DET Photo Speaking Coach: T-I-T]</b><br><br><b>Foto:</b> {photo_title}",
-                back_html=f"<h3>Coaching Multimodal ({conv_score}/160):</h3><div style='text-align:left;'>{ai_resp.replace(chr(10), '<br>')}</div>",
-                tags=["DET", "DET_PhotoSpeakingCoach"],
-                audio_text=model_s or None
+                task_label=f"Photo Speaking Coach · {photo_title}",
+                tags=["DET", "DET_PhotoSpeakingCoach", "DET_Cloze"],
+                fallback_model_sentence=model_s
             )
-            _offer_speaking_second_shot(f"Photo T-I-T: {photo_title}", ai_resp, photo_path=photo_path)
+            print(f"\n{BOLD}{MAGENTA}══════════════════════════════════════════════════════════════════════{RESET}")
+            print(clean_resp)
+            print(f"{BOLD}{MAGENTA}══════════════════════════════════════════════════════════════════════{RESET}\n")
+            evaluate_c1_mission_and_cliches(telemetry.get("spoken_transcript", ""), mission, modality="speaking")
+
+            if conv_score > 15:
+                record_skill_score("conversation", conv_score)
+                record_skill_score("production", prod_score)
+            print_speaking_coach_scorecard(conv_score, prod_score, mode_label="FOTO T-I-T FALADA")
+            present_anki_triage(max_recommended=2)
+            _offer_speaking_second_shot(f"Photo T-I-T: {photo_title}", clean_resp, photo_path=photo_path)
 
     update_streak()
     input(f"\n{DIM}Pressione [ENTER] para voltar...{RESET}")
@@ -5302,13 +6322,15 @@ def _run_shadowing_pronunciation_lab():
                         "4. 🔗 DICA DE LINKING SOUNDS (Mostre onde juntar o som final de uma palavra com a vogal da seguinte nesta frase para soar fluido como nativo):\n"
                         "Ao final, inclua: [DET_EVAL: CONVERSATION=<nota_de_10_a_160>, PRODUCTION=<nota_de_10_a_160>]"
                     )
-                    fb = analyze_audio_with_gemini(sh_path, f"Target Sentence for Shadowing: {target_sentence}", custom_sys_inst=lab_sys)
+                    fb = analyze_audio_with_gemini(sh_path, f"Target Sentence for Shadowing: {target_sentence}", custom_sys_inst=lab_sys, include_telemetry=False)
                     if fb:
+                        clean_lab = re.sub(r"\s*\[DET_EVAL:[^\]]+\]\s*", "\n", fb).strip()
                         print(f"\n{BOLD}{GREEN}══════════════════════════════════════════════════════════════════════{RESET}")
-                        print(fb)
+                        print(clean_lab)
                         print(f"{BOLD}{GREEN}══════════════════════════════════════════════════════════════════════{RESET}")
                         c_sc, p_sc = extract_eval_scores(fb, default_conv=90, default_prod=90)
-                        record_skill_score("conversation", c_sc)
+                        if c_sc > 15:
+                            record_skill_score("conversation", c_sc)
                         print_speaking_coach_scorecard(c_sc, p_sc, mode_label="SHADOWING & PRONÚNCIA")
 
             try:
@@ -5356,7 +6378,7 @@ def _run_spoken_pt_to_c1_bridge():
             "4. 🧩 3 CHUNKS / BLOCOS DE FALA (Destaque 3 expressões prontas dessa frase para ele reutilizar em outros temas):\n"
             "5. Coloque a frase recomendada para ele repetir em voz alta sozinha em uma linha após o marcador EXATO 'SPEAK_MODEL: '."
         )
-        resp = analyze_audio_with_gemini(bridge_audio, "Voice Idea Bridge (PT/B1 to Spoken English B2/C1)", custom_sys_inst=bridge_sys)
+        resp = analyze_audio_with_gemini(bridge_audio, "Voice Idea Bridge (PT/B1 to Spoken English B2/C1)", custom_sys_inst=bridge_sys, include_telemetry=False)
         if resp:
             print(f"\n{GREEN}{BOLD}──────────────────────────────────────────────────────────────────────{RESET}")
             print(resp)
@@ -5364,14 +6386,23 @@ def _run_spoken_pt_to_c1_bridge():
 
             model_s = _extract_speak_model_sentence(resp)
             if model_s:
-                push_to_anki(
-                    subdeck_name="Speaking Feedback",
-                    front_html=f"<b>[DET Voice Bridge: Como falar em Inglês B2/C1?]</b><br><br><i>Transforme esta ideia em fala fluente:</i>",
-                    back_html=f"<div style='text-align:left;'>{resp.replace(chr(10), '<br>')}</div>",
-                    tags=["DET", "DET_VoiceBridge"],
-                    audio_text=model_s
+                idea_snip = _extract_spoken_transcript_fallback(resp) or "Ideia falada em PT/B1"
+                front_vb = (
+                    f"<div style='font-size:12px; color:#64748b;'>🎙️ DET Voice Bridge · Fala C1</div>"
+                    f"<div style='font-size:15.5px; margin-top:8px;'>Como expressar oralmente em nível C1:<br><i>\"{idea_snip[:110]}\"</i></div>"
                 )
-                print(f"{YELLOW}📥 Card com áudio nativo enviado automaticamente para o seu Anki!{RESET}")
+                back_vb = f"<div style='font-size:17.5px; color:#10b981; font-weight:bold; line-height:1.5;'>{model_s}</div>"
+                propose_anki_card(
+                    subdeck_name="Speaking Feedback",
+                    front_html=front_vb,
+                    back_html=back_vb,
+                    summary_label=f"Voice Bridge C1: \"{model_s[:55]}...\"",
+                    dedup_key=f"vbridge:{model_s[:40]}",
+                    tags=["DET", "DET_VoiceBridge"],
+                    audio_text=model_s,
+                    model_name="Basic",
+                    priority=8
+                )
                 print(f"\n{CYAN}🔊 Ouça como pronunciar a frase recomendada:{RESET}")
                 print(f"   🎯 {GREEN}{BOLD}\"{model_s}\"{RESET}")
                 speak_text(model_s)
@@ -5390,13 +6421,16 @@ def _run_spoken_pt_to_c1_bridge():
                             "Dê a nota de Precisão Fonética (0-100%), elogie os acertos e aponte qualquer palavra que precise de ajuste na pronúncia.\n"
                             "Ao final inclua: [DET_EVAL: CONVERSATION=<nota_de_10_a_160>, PRODUCTION=<nota_de_10_a_160>]"
                         )
-                        rep_fb = analyze_audio_with_gemini(rep_path, f"Target Sentence: {model_s}", custom_sys_inst=check_sys)
+                        rep_fb = analyze_audio_with_gemini(rep_path, f"Target Sentence: {model_s}", custom_sys_inst=check_sys, include_telemetry=False)
                         if rep_fb:
-                            print(f"\n{GREEN}✓ Feedback da sua pronúncia:{RESET}\n{rep_fb}\n")
+                            clean_rfb = re.sub(r"\s*\[DET_EVAL:[^\]]+\]\s*", "\n", rep_fb).strip()
+                            print(f"\n{GREEN}✓ Feedback da sua pronúncia:{RESET}\n{clean_rfb}\n")
                             c_sc, p_sc = extract_eval_scores(rep_fb, default_conv=95, default_prod=95)
-                            record_skill_score("conversation", c_sc)
-                            record_skill_score("production", p_sc)
+                            if c_sc > 15:
+                                record_skill_score("conversation", c_sc)
+                                record_skill_score("production", p_sc)
                             print_speaking_coach_scorecard(c_sc, p_sc, mode_label="PONTE DE FALA (PT ➔ C1)")
+                present_anki_triage(max_recommended=2)
 
 
 def run_speaking_coach():
@@ -5456,81 +6490,568 @@ def run_speaking_coach():
             break
 
 # ==============================================================================
-# 9. DET SCORE DASHBOARD (4 SUBSCORES)
+# 9. DET SCORE DASHBOARD 2.0, SMART DAILY COACH & ADAPTIVE CAT MOCK EXAM
 # ==============================================================================
+def compute_subscores_snapshot(stats=None):
+    """Computes realistic recent-weighted DET subscores (10-160), filtering empty/muted-mic <=15 outliers."""
+    if stats is None:
+        stats = load_stats()
+    skills = stats.get("skills", {})
+
+    def _calc(data):
+        raw_scores = data.get("scores", [])
+        # Filter accidental <=15 mic-mute errors if valid scores exist
+        valid_scores = [s for s in raw_scores if s > 15]
+        use_scores = valid_scores if valid_scores else raw_scores
+        if use_scores:
+            if len(use_scores) >= 4:
+                recent = use_scores[-5:]
+                older = use_scores[:-5]
+                rec_avg = sum(recent) / len(recent)
+                old_avg = (sum(older) / len(older)) if older else rec_avg
+                blended = (0.70 * rec_avg) + (0.30 * old_avg)
+            else:
+                blended = sum(use_scores) / len(use_scores)
+            return int(round(blended / 5.0) * 5)
+        attempts = data.get("attempts", 0)
+        correct = data.get("correct", 0)
+        if attempts == 0:
+            return 85
+        pct = max(0.0, min(1.0, correct / attempts))
+        return int(round((65 + (pct * 80)) / 5.0) * 5)
+
+    subscores = {}
+    attempts_map = {}
+    for k in ["literacy", "comprehension", "conversation", "production"]:
+        d = skills.get(k, {"attempts": 0, "correct": 0})
+        subscores[k] = max(10, min(160, _calc(d)))
+        attempts_map[k] = d.get("attempts", 0)
+    overall = int(round((sum(subscores.values()) / 4.0) / 5.0) * 5)
+    return subscores, attempts_map, overall
+
+
 def run_score_dashboard():
     header()
     stats = load_stats()
     skills = stats.get("skills", {})
+    subscores, attempts_map, avg_overall = compute_subscores_snapshot(stats)
 
-    print(f"\n{BOLD}{CYAN}[DASHBOARD OFICIAL DET - METAS UFRJ 95-105 PTS]{RESET}\n")
+    print(f"\n{BOLD}{CYAN}[📊 DASHBOARD COGNITIVO DET 2.0 — SUBSCORES, DNA DE ERROS & MAESTRIA C1]{RESET}\n")
 
-    def calc_score(data):
-        scores = data.get("scores", [])
-        if scores:
-            return int(sum(scores) / len(scores))
-        attempts = data.get("attempts", 0)
-        correct = data.get("correct", 0)
-        if attempts == 0:
-            return 80  # Baseline
-        pct = (correct / attempts)
-        return int(60 + (pct * 95))
-
-    subscores = {}
     names_pt = {
-        "literacy": "Literacy (Leitura & Escrita)",
+        "literacy": "Literacy      (Leitura & Escrita)",
         "comprehension": "Comprehension (Leitura & Audição)",
-        "conversation": "Conversation (Audição & Fala)",
-        "production": "Production (Escrita & Fala)"
+        "conversation": "Conversation  (Audição & Fala)   ",
+        "production": "Production    (Escrita & Fala)   "
     }
+
+    max_att = max(1, max(attempts_map.values()) if attempts_map else 1)
+    undertrained_skills = []
 
     for k in ["literacy", "comprehension", "conversation", "production"]:
         data = skills.get(k, {"attempts": 0, "correct": 0})
-        att = data.get("attempts", 0)
+        att = attempts_map[k]
         corr = data.get("correct", 0)
-        score = calc_score(data)
-        subscores[k] = score
+        score = subscores[k]
+        if max_att >= 25 and att < (max_att * 0.18):
+            undertrained_skills.append((k, att))
 
         pct = min(100, int((score / 160) * 100))
-        bar_len = int(pct / 100 * 25)
-        bar = "█" * bar_len + "░" * (25 - bar_len)
-        color = GREEN if score >= 95 else (YELLOW if score >= 85 else RED)
+        bar_len = int(pct / 100 * 24)
+        bar = "█" * bar_len + "░" * (24 - bar_len)
+        color = GREEN if score >= 115 else (CYAN if score >= 95 else (YELLOW if score >= 80 else RED))
+        badge = _cefr_badge_for_score(score)
 
-        if score >= 120:
-            cefr_badge = f"{GREEN}C1 (Avançado){RESET}"
-        elif score >= 95:
-            cefr_badge = f"{GREEN}B2 (Meta UFRJ){RESET}"
-        elif score >= 80:
-            cefr_badge = f"{YELLOW}B1 (Intermediário){RESET}"
-        elif score >= 50:
-            cefr_badge = f"{RED}A2 (Básico){RESET}"
-        else:
-            cefr_badge = f"{RED}A1 (Iniciante){RESET}"
+        valid_sc = [s for s in data.get("scores", []) if s > 15]
+        detail_str = f"Últimas notas IA: {valid_sc[-4:]}" if valid_sc else f"Volume: {int(corr)}/{att} itens"
 
-        scores = data.get("scores", [])
-        detail_str = f"Média IA: {scores[-3:]}" if scores else f"Acurácia: {int(corr)}/{att}"
+        print(f"{BOLD}{names_pt[k]}:{RESET} [{badge}]")
+        print(f"  [{color}{bar}{RESET}] {BOLD}{score}/160 pts{RESET}  {DIM}({detail_str} · {att} treinos){RESET}")
 
-        print(f"{BOLD}{names_pt[k]}:{RESET} [{cefr_badge}]")
-        print(f"  [{color}{bar}{RESET}] {BOLD}{score}/160 pts{RESET} ({detail_str})")
-
-    avg_overall = int(sum(subscores.values()) / 4)
-    print("\n" + "=" * 65)
-    print(f"📊 {BOLD}SCORE GERAL ESTIMADO:{RESET} {BOLD}{avg_overall} / 160 PONTOS{RESET}")
-    if avg_overall >= 105:
-        print(f"{GREEN}{BOLD}🎉 PARABÉNS! Você está no topo da faixa B2/C1 da UFRJ!{RESET}")
+    print("\n" + "═" * 75)
+    print(f"🏆 {BOLD}SCORE GERAL ESTIMADO ATUAL (Ponderado Recente):{RESET} {GREEN if avg_overall >= 110 else CYAN}{BOLD}{avg_overall} / 160 PTS{RESET} [{_cefr_badge_for_score(avg_overall)}]")
+    if avg_overall >= 120:
+        print(f"{GREEN}🔥 Nível C1 sólido! Próximo marco de excelência internacional: {BOLD}135–145+ pts{RESET}{GREEN} (precisão cirúrgica & fluência sob pressão).{RESET}")
     elif avg_overall >= 95:
-        print(f"{GREEN}{BOLD}✓ META UFRJ ATINGIDA (95-105 pts)! Mantenha o streak diário.{RESET}")
+        print(f"{GREEN}✓ Meta UFRJ (95-105) superada! Foque agora em lapidar seu subscore mais baixo rumo ao C1 (120+).{RESET}")
     else:
-        print(f"{YELLOW}⚠️  Abaixo da meta da UFRJ. Foque nos treinos de C-Test e Ditado para subir Literacy/Comprehension.{RESET}")
+        print(f"{YELLOW}⚠️ Abaixo de 95 pts. Use o atalho [T] Treino Inteligente Diário todos os dias!{RESET}")
 
-    seen_data = load_seen_history()
-    weak_list = seen_data.get("weak_words", [])
-    if weak_list:
-        print(f"\n🎯 {BOLD}Foco da IA Adaptativa (Seus erros recentes em reciclagem):{RESET}")
-        print(f"   {YELLOW}{', '.join(weak_list[-8:])}{RESET}")
-    print("=" * 65)
+    if undertrained_skills:
+        u_names = ", ".join([f"{BOLD}{uk.capitalize()}{RESET} ({ua} treinos)" for uk, ua in undertrained_skills])
+        print(f"{YELLOW}⚡ Alerta de Assimetria:{RESET} Volume baixo em {u_names} comparado às outras áreas ({max_att} treinos).")
 
+    # Section 2: Longitudinal Error DNA
+    top_dna = get_top_error_dna(4)
+    print("\n" + "─" * 75)
+    print(f"🧬 {BOLD}{MAGENTA}SEU DNA LONGITUDINAL DE ERROS (Padrões Recorrentes Rastreados):{RESET}")
+    if top_dna:
+        for idx, (cat_id, label, heat, ent) in enumerate(top_dna, 1):
+            cnt = ent.get("count", 0)
+            healed = ent.get("healed", 0)
+            ex_str = f" — Ex: {DIM}{ent['examples'][-1]}{RESET}" if ent.get("examples") else ""
+            heal_badge = f" {GREEN}(✓ {healed}x corrigido){RESET}" if healed else ""
+            print(f"  {BOLD}{idx}.{RESET} {YELLOW}{label}{RESET} [{RED}{cnt}x{RESET}]{heal_badge}{ex_str}")
+    else:
+        print(f"  {DIM}Ainda coletando telemetria... Complete treinos de C-Test, Ditado, Escrita ou Fala para mapear seu DNA!{RESET}")
+
+    # Section 3: Passive -> Active Lexical Mastery Ladder
+    ladder = get_lexical_ladder_summary()
+    s0, s1, s2 = ladder["stage0"], ladder["stage1"], ladder["stage2"]
+    print("\n" + "─" * 75)
+    print(f"🪜 {BOLD}{CYAN}ESTEIRA DE MAESTRIA LEXICAL C1/C2 (Vocabulário Passivo ➔ Ativo):{RESET}")
+    print(f"  🌱 {BOLD}Em Aquisição (Passivo):{RESET}     {YELLOW}{BOLD}{len(s0):2d}{RESET} termo(s)" + (f"  {DIM}[{', '.join(s0[-5:])}]{RESET}" if s0 else ""))
+    print(f"  ✍️  {BOLD}Ativadas na Escrita:{RESET}        {CYAN}{BOLD}{len(s1):2d}{RESET} termo(s)" + (f"  {DIM}[{', '.join(s1[-5:])} ➔ falta usar na Fala!]{RESET}" if s1 else ""))
+    print(f"  🏆 {BOLD}Dominadas (Escrita + Fala):{RESET} {GREEN}{BOLD}{len(s2):2d}{RESET} termo(s)" + (f"  {DIM}[{', '.join(s2[-5:])}]{RESET}" if s2 else ""))
+
+    # Section 4: CAT Mock Exam History
+    mocks = stats.get("mock_exams", [])
+    if mocks:
+        print("\n" + "─" * 75)
+        hist_m = " ➔ ".join([f"{m['overall']} ({m['date'][-5:]})" for m in mocks[-5:]])
+        print(f"🎯 {BOLD}Histórico de Simulados Adaptativos CAT:{RESET} {GREEN}{BOLD}{hist_m}{RESET}")
+
+    print("═" * 75)
     input(f"\n{DIM}Pressione [ENTER] para voltar ao menu...{RESET}")
+
+
+def run_smart_daily_coach():
+    """
+    T) Treino Inteligente do Dia (~15 min):
+    Diagnoses the student's weakest/undertrained subscore + Top Error DNA + Mastery Ladder,
+    runs a tailored 3-stage deliberate-practice circuit, and consolidates Anki Triage at the end!
+    """
+    global _ANKI_DEFER_TRIAGE
+    header()
+    stats = load_stats()
+    subscores, attempts_map, overall = compute_subscores_snapshot(stats)
+    top_dna = get_top_error_dna(2)
+    ladder = get_lexical_ladder_summary()
+
+    # Determine primary bottleneck (combining low score + low training volume)
+    max_att = max(1, max(attempts_map.values()) if attempts_map else 1)
+    bottleneck_rank = sorted(
+        ["conversation", "production", "literacy", "comprehension"],
+        key=lambda k: subscores[k] - (12 if attempts_map[k] < max_att * 0.25 else 0)
+    )
+    primary_weak = bottleneck_rank[0]
+
+    dna_focus_ids = {x[0] for x in top_dna}
+    stage1_name = "Listen & Type (Percepção Fonética & Linking)" if ("phonetic_linking" in dna_focus_ids or primary_weak == "conversation") else "Read & Complete (C-Test Acadêmico)"
+    stage2_name = "Vocab & Transitions C1 (Precisão Sintática/Lexical)" if ("syntax_subordination" in dna_focus_ids or "lexical_precision" in dna_focus_ids) else "Write About the Photo (60s Multimodal)"
+    if primary_weak == "conversation":
+        stage3_name = "Desafio Principal de Conversation (Speaking 90s ou Interactive Listening 75s)"
+    else:
+        stage3_name = "Desafio Principal de Produção C1 (Interactive Writing + Cirurgia Ativa)"
+
+    print(f"\n{BOLD}{GREEN}╔═══════════════════════════════════════════════════════════════════════════╗{RESET}")
+    print(f"{BOLD}{GREEN}║{RESET} ⚡ {BOLD}TREINO INTELIGENTE DO DIA (SMART COACH ~15 MIN — CIRCUITO GUIADO){RESET}      {BOLD}{GREEN}║{RESET}")
+    print(f"{BOLD}{GREEN}╠═══════════════════════════════════════════════════════════════════════════╣{RESET}")
+    print(f"{BOLD}{GREEN}║{RESET} • Score Estimado Atual: {CYAN}{BOLD}{overall}/160 pts{RESET} | Foco Prioritário Hoje: {YELLOW}{BOLD}{primary_weak.upper()}{RESET} ({subscores[primary_weak]} pts, {attempts_map[primary_weak]} treinos)")
+    if top_dna:
+        print(f"{BOLD}{GREEN}║{RESET} • Alvo no seu DNA de Erros: {MAGENTA}{top_dna[0][1].split('(')[0].strip()}{RESET}")
+    print(f"{BOLD}{GREEN}║{RESET} • Esteira Lexical Ativa: {CYAN}{len(ladder['stage0'])} em aquisição{RESET} · {GREEN}{len(ladder['stage1'])} prontas p/ destravar na fala{RESET}")
+    print(f"{BOLD}{GREEN}╟───────────────────────────────────────────────────────────────────────────╢{RESET}")
+    print(f"{BOLD}{GREEN}║{RESET} 📋 {BOLD}SEU CIRCUITO PERSONALIZADO DE HOJE (3 ETAPAS):{RESET}")
+    print(f"{BOLD}{GREEN}║{RESET}   {BOLD}1/3){RESET} Aquecimento Rápido: {CYAN}{stage1_name}{RESET}")
+    print(f"{BOLD}{GREEN}║{RESET}   {BOLD}2/3){RESET} Ataque Técnico C1:  {CYAN}{stage2_name}{RESET}")
+    print(f"{BOLD}{GREEN}║{RESET}   {BOLD}3/3){RESET} Desafio Principal:  {MAGENTA}{BOLD}{stage3_name}{RESET}")
+    print(f"{BOLD}{GREEN}║{RESET}   {DIM}(A triagem cirúrgica do Anki aparecerá consolidada uma única vez no final!){RESET}")
+    print(f"{BOLD}{GREEN}╚═══════════════════════════════════════════════════════════════════════════╝{RESET}")
+
+    try:
+        go = input(f"\n{GREEN}{BOLD}Pressione [ENTER] para iniciar a Etapa 1/3 (ou '0' p/ voltar): {RESET}").strip()
+    except (KeyboardInterrupt, EOFError):
+        return
+    if go == "0":
+        return
+
+    _ANKI_DEFER_TRIAGE = True
+    try:
+        # STAGE 1
+        if "Listen & Type" in stage1_name:
+            run_listen_type(force_ai=True)
+        else:
+            run_c_test(force_ai=True)
+
+        # STAGE 2
+        header()
+        print(f"\n{BOLD}{GREEN}⚡ [CIRCUITO INTELIGENTE — AVANÇANDO PARA ETAPA 2/3: {stage2_name}]{RESET}")
+        try:
+            s2_go = input(f"{CYAN}Pressione [ENTER] para iniciar a Etapa 2/3 (ou 'p' p/ pular p/ Etapa 3): {RESET}").strip().lower()
+        except (KeyboardInterrupt, EOFError):
+            s2_go = "0"
+        if s2_go == "0":
+            return
+        if s2_go != "p":
+            if "Vocab" in stage2_name:
+                run_vocab_drill(force_ai=True)
+            else:
+                run_photo_writing()
+
+        # STAGE 3
+        header()
+        print(f"\n{BOLD}{MAGENTA}🔥 [CIRCUITO INTELIGENTE — ETAPA FINAL 3/3: {stage3_name}]{RESET}")
+        if primary_weak == "conversation":
+            print(f"  {BOLD}1){RESET} 🎙️  Speaking Simulator Oficial (90s — destrava Fala + Esteira Stage 2 🏆)")
+            print(f"  {BOLD}2){RESET} 🎧 Interactive Listening + Resumo 75s (caso não possa falar no microfone agora)")
+            print(f"  {BOLD}0){RESET} Encerrar circuito e ir para a Curadoria do Anki")
+            try:
+                s3_ch = input(f"\n{CYAN}Escolha [1/2, ENTER=1]: {RESET}").strip() or "1"
+            except (KeyboardInterrupt, EOFError):
+                s3_ch = "0"
+            if s3_ch == "1":
+                run_speaking_drill(force_ai=True)
+            elif s3_ch == "2":
+                run_interactive_listening(force_ai=True)
+        else:
+            try:
+                s3_ch = input(f"{CYAN}Pressione [ENTER] para iniciar Interactive Writing (ou '0' p/ finalizar): {RESET}").strip()
+            except (KeyboardInterrupt, EOFError):
+                s3_ch = "0"
+            if s3_ch != "0":
+                run_writing_prompt(force_ai=True)
+    finally:
+        _ANKI_DEFER_TRIAGE = False
+
+    header()
+    new_subs, _, new_overall = compute_subscores_snapshot()
+    diff_ov = new_overall - overall
+    diff_badge = f" {GREEN}(▲ +{diff_ov} pts!){RESET}" if diff_ov > 0 else ""
+    print(f"\n{BOLD}{GREEN}🎉 CIRCUITO INTELIGENTE DO DIA CONCLUÍDO!{RESET}")
+    print(f"• Score Geral Atualizado: {BOLD}{new_overall}/160 pts{RESET}{diff_badge}")
+    present_anki_triage(max_recommended=5, force_show=True)
+    input(f"\n{DIM}Pressione [ENTER] para voltar ao menu principal...{RESET}")
+
+
+def _cefr_tier_for_theta(theta):
+    if theta >= 135:
+        return ("C2 (Scholarly Mastery)", "dense C2 academic English with nuanced collocations, nominalizations, and low-frequency scholarly vocabulary")
+    elif theta >= 115:
+        return ("C1 (Advanced Academic)", "rigorous CEFR C1 academic English with sophisticated connectors and scholarly terminology")
+    elif theta >= 95:
+        return ("B2+ (Upper-Intermediate Academic)", "solid CEFR B2+ university-level English")
+    else:
+        return ("B1/B2 (Intermediate)", "clear CEFR B1/B2 academic English")
+
+
+def run_adaptive_cat_mock_exam():
+    """
+    M) Official DET Computer-Adaptive Test (CAT) Simulator (B1 ➔ C2):
+    Dynamically scales item difficulty (theta 75..155) in real time across 5 core DET sections,
+    measures switching stamina, and issues an official 4-subscore DET report + single Anki Triage!
+    """
+    global _ANKI_DEFER_TRIAGE
+    header()
+    stats = load_stats()
+    init_subs, _, init_overall = compute_subscores_snapshot(stats)
+    theta = max(85, min(130, init_overall))
+    theta_curve = [theta]
+
+    print(f"\n{BOLD}{MAGENTA}╔═══════════════════════════════════════════════════════════════════════════╗{RESET}")
+    print(f"{BOLD}{MAGENTA}║{RESET} 🏆 {BOLD}SIMULADO OFICIAL ADAPTATIVO DET (MOTOR CAT — B1 ➔ B2 ➔ C1 ➔ C2){RESET}      {BOLD}{MAGENTA}║{RESET}")
+    print(f"{BOLD}{MAGENTA}╠═══════════════════════════════════════════════════════════════════════════╣{RESET}")
+    print(f"{BOLD}{MAGENTA}║{RESET} Igual à prova oficial do Duolingo, a {BOLD}dificuldade muda em tempo real{RESET}:      {BOLD}{MAGENTA}║{RESET}")
+    print(f"{BOLD}{MAGENTA}║{RESET} acertou ➔ o algoritmo sobe para {GREEN}C1/C2{RESET} (valendo até 160 pts!);             {BOLD}{MAGENTA}║{RESET}")
+    print(f"{BOLD}{MAGENTA}║{RESET} hesitou ➔ recalibra suavemente. Inclui troca rápida de contexto:          {BOLD}{MAGENTA}║{RESET}")
+    print(f"{BOLD}{MAGENTA}║{RESET}   1️⃣  {BOLD}Read & Select Adaptativo{RESET}   (8 palavras com relógio de 5s/palavra!)  {BOLD}{MAGENTA}║{RESET}")
+    print(f"{BOLD}{MAGENTA}║{RESET}   2️⃣  {BOLD}Listen & Type Adaptativo{RESET}   (2 ditados calibrados pelo seu Theta)    {BOLD}{MAGENTA}║{RESET}")
+    print(f"{BOLD}{MAGENTA}║{RESET}   3️⃣  {BOLD}Read & Complete (C-Test){RESET}   (Passagem inédita calibrada · 3 min)     {BOLD}{MAGENTA}║{RESET}")
+    print(f"{BOLD}{MAGENTA}║{RESET}   4️⃣  {BOLD}Write About the Photo{RESET}      (60s · Visão Computacional Multimodal)   {BOLD}{MAGENTA}║{RESET}")
+    print(f"{BOLD}{MAGENTA}║{RESET}   5️⃣  {BOLD}Produção Final Adaptativa{RESET}  (Speaking 90s [ou Writing 4 min s/ mic]) {BOLD}{MAGENTA}║{RESET}")
+    print(f"{BOLD}{MAGENTA}║{RESET} • Calibração Inicial do Motor CAT: {CYAN}{BOLD}Theta = {theta} pts ({_cefr_tier_for_theta(theta)[0]}){RESET}")
+    print(f"{BOLD}{MAGENTA}╚═══════════════════════════════════════════════════════════════════════════╝{RESET}")
+
+    if not get_gemini_key():
+        print(f"\n{YELLOW}⚠️ Aviso: Configure sua chave Gemini em [S] Configurações para geração C1/C2 adaptativa completa!{RESET}")
+
+    try:
+        start_ok = input(f"\n{GREEN}{BOLD}Pronto para iniciar o Simulado Adaptativo Oficial? [ENTER=Iniciar / 0=Cancelar]: {RESET}").strip()
+    except (KeyboardInterrupt, EOFError):
+        return
+    if start_ok == "0":
+        return
+
+    _ANKI_DEFER_TRIAGE = True
+    sec_scores = {}  # section -> 10..160 equivalent
+
+    try:
+        # ------------------------------------------------------------------
+        # SECTION 1/5: ADAPTIVE READ & SELECT (8 words, 5s pace awareness)
+        # ------------------------------------------------------------------
+        header()
+        tier_lbl, tier_desc = _cefr_tier_for_theta(theta)
+        print(f"\n{BOLD}{CYAN}[ETAPA CAT 1/5: READ & SELECT ADAPTATIVO — Nível {tier_lbl} | Theta={theta}]{RESET}")
+        print(f"{DIM}Decida rápido (meta oficial DET: até 5 segundos por palavra): [s] Real | [n] Falsa{RESET}\n")
+
+        rs_words = None
+        if get_gemini_key():
+            p_rs = (
+                f"Generate 8 words for DET 'Read and Select' calibrated strictly at {tier_desc}: "
+                "4 REAL scholarly words and 4 deceptive PSEUDO-WORDS matching academic morphology.\n"
+                'Respond ONLY with JSON array: [{"word":"...", "real":true, "def":"Significado PT", "ex":"Sentence"}]'
+            )
+            raw_rs = call_gemini(p_rs, json_mode=True, max_tokens=650)
+            if raw_rs:
+                try:
+                    mj = re.search(r"\[.*\]", raw_rs, re.DOTALL)
+                    if mj:
+                        arr = json.loads(mj.group(0))
+                        if isinstance(arr, list) and len(arr) >= 6:
+                            random.shuffle(arr)
+                            rs_words = arr[:8]
+                except Exception:
+                    pass
+        if not rs_words:
+            pool = get_random_read_select_pool()
+            rs_words = random.sample(pool, min(8, len(pool)))
+
+        rs_corr = 0
+        for idx, it in enumerate(rs_words, 1):
+            w = str(it.get("word", "")).strip()
+            is_real = bool(it.get("real", True))
+            t_w0 = time.time()
+            ans_w = input(f"  [{idx}/{len(rs_words)}] {BOLD}{CYAN}{w:<20}{RESET} ➔ Real? [s/n]: ").strip().lower()
+            dt_w = time.time() - t_w0
+            u_real = ans_w in ("s", "sim", "y")
+            if u_real == is_real and dt_w <= 12.0:
+                rs_corr += 1
+                spd = f"{DIM}({dt_w:.1f}s){RESET}"
+                print(f"       {GREEN}✓{RESET} {spd}")
+            else:
+                if u_real == is_real and dt_w > 12.0:
+                    rs_corr += 0.5
+                    print(f"       {YELLOW}⚠️ Correto, mas lento ({dt_w:.1f}s > limite DET!){RESET}")
+                else:
+                    print(f"       {RED}✗ Era {'REAL' if is_real else 'PSEUDO-PALAVRA'}{RESET} — {DIM}{it.get('def', '')}{RESET}")
+                    if is_real and is_high_value_lexical_word(w):
+                        record_weak_word(w, meaning=it.get("def", ""))
+                        f_h, b_h = build_cloze_card_html("CAT Read & Select", f"Termo acadêmico real: {{{{c1::{w}::{w[:3]}...}}}}", it.get("def", ""), it.get("ex", ""))
+                        propose_anki_card("Read & Select", f_h, b_h, f"{BOLD}{w}{RESET} — {it.get('def', '')[:45]}", dedup_key=f"vocab:{w.lower()}", tags=["DET", "DET_CAT"], audio_text=w, model_name="Cloze", priority=7)
+                    elif not is_real:
+                        record_error_dna("pseudo_word_trap", f"CAT: '{w}'")
+
+        rs_pct = rs_corr / max(1, len(rs_words))
+        sec_scores["read_select"] = int(max(65, min(160, theta - 20 + (rs_pct * 45))))
+        theta = max(75, min(155, theta + int((rs_pct - 0.68) * 32)))
+        theta_curve.append(theta)
+        print(f"\n📈 {BOLD}Calibração CAT após Etapa 1:{RESET} Precisão {rs_pct*100:.0f}% ➔ Novo Theta = {CYAN}{BOLD}{theta} ({_cefr_tier_for_theta(theta)[0]}){RESET}")
+        time.sleep(1.3)
+
+        # ------------------------------------------------------------------
+        # SECTION 2/5: ADAPTIVE LISTEN & TYPE (2 sentences at current theta)
+        # ------------------------------------------------------------------
+        header()
+        tier_lbl, tier_desc = _cefr_tier_for_theta(theta)
+        print(f"\n{BOLD}{CYAN}[ETAPA CAT 2/5: LISTEN & TYPE ADAPTATIVO — Nível {tier_lbl} | Theta={theta}]{RESET}")
+        lt_items = []
+        if get_gemini_key():
+            w_len = "15-20 words" if theta >= 120 else "11-15 words"
+            p_lt = (
+                f"Generate 2 'Listen and Type' dictation sentences at {tier_desc} ({w_len}).\n"
+                'Respond ONLY with JSON array: [{"audio":"Sentence.", "focus":"word1, word2", "trans":"Tradução PT"}]'
+            )
+            raw_lt = call_gemini(p_lt, json_mode=True, max_tokens=450)
+            if raw_lt:
+                try:
+                    mj = re.search(r"\[.*\]", raw_lt, re.DOTALL)
+                    if mj:
+                        lt_items = [x for x in json.loads(mj.group(0)) if isinstance(x, dict) and x.get("audio")][:2]
+                except Exception:
+                    pass
+        while len(lt_items) < 2:
+            lt_items.append(get_random_listen_type_from_pool())
+
+        lt_accs = []
+        for idx, lt in enumerate(lt_items, 1):
+            sent = lt["audio"]
+            print(f"\n🎧 {BOLD}Ditado {idx}/2:{RESET} (até 2 repetições com 'r')")
+            speak_text(sent)
+            reps = 2
+            while True:
+                u_lt = input(f"  Transcreva ('r' p/ repetir, restam {reps}): ").strip()
+                if u_lt.lower() == "r":
+                    if reps > 0:
+                        reps -= 1
+                        speak_text(sent)
+                    else:
+                        print(f"  {YELLOW}Sem repetições!{RESET}")
+                    continue
+                if u_lt:
+                    break
+            d_str, acc, m_words = build_word_diff_report(sent, u_lt)
+            lt_accs.append(acc)
+            print(f"  • Precisão: {BOLD}{acc*100:.0f}%{RESET} | {d_str}")
+            if acc < 0.92:
+                front_lt = f"<div style='font-size:12px;color:#64748b;'>🎧 CAT Listen & Type</div><div>Ouça e transcreva ({len(sent.split())} palavras):</div>"
+                back_lt = f"<div style='font-size:17px;color:#10b981;'><b>{sent}</b></div><div>{lt.get('trans', '')}</div>"
+                propose_anki_card("Listen & Type", front_lt, back_lt, f"Ditado CAT ({acc*100:.0f}%): \"{sent[:48]}...\"", dedup_key=f"lt:{sent[:45]}", tags=["DET", "DET_CAT"], audio_text=sent, audio_on_front=True, priority=8)
+
+        avg_lt = sum(lt_accs) / max(1, len(lt_accs))
+        sec_scores["listen_type"] = int(max(65, min(160, theta - 22 + (avg_lt * 48))))
+        theta = max(75, min(155, theta + int((avg_lt - 0.75) * 36)))
+        theta_curve.append(theta)
+        print(f"\n📈 {BOLD}Calibração CAT após Etapa 2:{RESET} Média {avg_lt*100:.0f}% ➔ Novo Theta = {CYAN}{BOLD}{theta} ({_cefr_tier_for_theta(theta)[0]}){RESET}")
+        time.sleep(1.3)
+
+        # ------------------------------------------------------------------
+        # SECTION 3/5: ADAPTIVE READ & COMPLETE C-TEST (Calibrated to theta!)
+        # ------------------------------------------------------------------
+        header()
+        tier_lbl, tier_desc = _cefr_tier_for_theta(theta)
+        print(f"\n{BOLD}{CYAN}[ETAPA CAT 3/5: READ & COMPLETE (C-TEST ADAPTATIVO) — Nível {tier_lbl} | Theta={theta}]{RESET}")
+        ctest_obj = None
+        if get_gemini_key():
+            topic = random.choice(C_TEST_AI_TOPICS)
+            p_ct = (
+                f"Generate a DET C-Test passage about '{topic}' strictly calibrated to {tier_desc}.\n"
+                'Respond ONLY with JSON: {"title":"...", "intro":"One intact opening sentence (15 words).", "body":"Two cohesive scholarly sentences (50-62 words).", "clues":{"word":"Significado PT | Regência/sufixo"}}'
+            )
+            raw_ct = call_gemini(p_ct, json_mode=True, max_tokens=650)
+            if raw_ct:
+                try:
+                    mj = re.search(r"\{.*\}", raw_ct, re.DOTALL)
+                    if mj:
+                        d_ct = json.loads(mj.group(0))
+                        toks, b_cnt = text_to_c_test_tokens(d_ct.get("body", ""), target_blanks=10)
+                        if b_cnt >= 6:
+                            ctest_obj = {"title": d_ct.get("title", topic), "intro": d_ct.get("intro", ""), "tokens": toks, "clues": d_ct.get("clues", {})}
+                except Exception:
+                    pass
+        if not ctest_obj:
+            ctest_obj = get_random_c_test_from_pool()
+
+        ct_tokens = ctest_obj["tokens"]
+        ct_blanks = [(i, p, m, pt) for i, (p, m, pt) in enumerate(ct_tokens) if m is not None]
+        ct_ans = {}
+        cur_b = 0
+        t_ct0 = time.time()
+        while cur_b < len(ct_blanks):
+            rem = max(0, 180 - int(time.time() - t_ct0))
+            if rem <= 0:
+                break
+            header()
+            print(f"\n{BOLD}{CYAN}[ETAPA CAT 3/5: C-TEST — {ctest_obj['title']} | ⏱️ {rem//60:02d}:{rem%60:02d} | Theta={theta}]{RESET}\n")
+            if ctest_obj.get("intro"):
+                print(f"{ITALIC if 'ITALIC' in globals() else DIM}{ctest_obj['intro']}{RESET}\n")
+            print(render_c_test_text(ct_tokens, cur_b, ct_ans, show_solutions=False))
+            _, pref, miss, _ = ct_blanks[cur_b]
+            u_in = input(f"\nLacuna [{cur_b+1}/{len(ct_blanks)}] ({BOLD}{pref}{'_'*len(miss)}{RESET}, {len(miss)} letras | '>' pular, 'FIM' entregar): ").strip()
+            if u_in.upper() == "FIM":
+                break
+            if u_in == ">":
+                cur_b = min(len(ct_blanks) - 1, cur_b + 1)
+                continue
+            if u_in == "<":
+                cur_b = max(0, cur_b - 1)
+                continue
+            if len(u_in) == len(miss):
+                ct_ans[cur_b] = (u_in, u_in.lower() == miss.lower())
+                cur_b += 1
+            else:
+                print(f"{YELLOW}Digite exatamente {len(miss)} letras (ou '>' p/ pular).{RESET}")
+                time.sleep(0.7)
+
+        ct_corr = sum(1 for k, (_, ok) in ct_ans.items() if ok)
+        ct_pct = ct_corr / max(1, len(ct_blanks))
+        for idx_b, (t_i, pref, miss, _) in enumerate(ct_blanks):
+            if idx_b not in ct_ans or not ct_ans[idx_b][1]:
+                fw = pref + miss
+                if is_high_value_lexical_word(fw):
+                    record_weak_word(fw)
+                    f_h, b_h = build_cloze_card_html(f"CAT C-Test · {ctest_obj['title']}", f"Complete: {{{{c1::{fw}::{pref}{'_'*len(miss)}}}}}", ctest_obj.get("clues", {}).get(fw.lower(), fw), f"Sufixo/completamento: -{miss}")
+                    propose_anki_card("Fill in the Blanks", f_h, b_h, f"{BOLD}{fw}{RESET} (C-Test CAT)", dedup_key=f"ctest:{fw.lower()}", tags=["DET", "DET_CAT", "DET_Cloze"], audio_text=fw, model_name="Cloze", priority=7)
+
+        print(f"\n✓ C-Test concluído: {BOLD}{ct_corr}/{len(ct_blanks)} ({ct_pct*100:.0f}%){RESET}")
+        sec_scores["c_test"] = int(max(65, min(160, theta - 20 + (ct_pct * 48))))
+        theta = max(75, min(155, theta + int((ct_pct - 0.68) * 34)))
+        theta_curve.append(theta)
+        print(f"📈 {BOLD}Calibração CAT após Etapa 3:{RESET} Novo Theta = {CYAN}{BOLD}{theta} ({_cefr_tier_for_theta(theta)[0]}){RESET}")
+        time.sleep(1.4)
+
+        # ------------------------------------------------------------------
+        # SECTION 4/5: WRITE ABOUT THE PHOTO (60s)
+        # ------------------------------------------------------------------
+        header()
+        print(f"\n{BOLD}{CYAN}[ETAPA CAT 4/5: WRITE ABOUT THE PHOTO (60s) | Theta={theta}]{RESET}")
+        run_photo_writing()
+        # Pull latest production/literacy score recorded by run_photo_writing
+        latest_stats = load_stats()
+        p_scores = latest_stats.get("skills", {}).get("production", {}).get("scores", [])
+        ph_sc = p_scores[-1] if p_scores else theta
+        sec_scores["photo_writing"] = ph_sc
+        theta = int(round((theta * 0.55) + (ph_sc * 0.45)))
+        theta_curve.append(theta)
+
+        # ------------------------------------------------------------------
+        # SECTION 5/5: ADAPTIVE SPEAKING OR WRITING FINALE
+        # ------------------------------------------------------------------
+        header()
+        print(f"\n{BOLD}{MAGENTA}[ETAPA FINAL CAT 5/5: PRODUÇÃO ORAL / ESCRITA AVANÇADA | Theta={theta}]{RESET}")
+        print(f"  {BOLD}1){RESET} 🎙️  Speaking Sample Oficial 90s (Recomendado — fecha Conversation & Production reais!)")
+        print(f"  {BOLD}2){RESET} ✍️  Interactive Writing Oficial (caso esteja sem microfone no momento)")
+        f_ch = input(f"\n{CYAN}Escolha [1/2, ENTER=1]: {RESET}").strip() or "1"
+        if f_ch == "2":
+            run_writing_prompt(force_ai=True)
+            st_end = load_stats()
+            fin_sc = (st_end.get("skills", {}).get("production", {}).get("scores", [theta]) or [theta])[-1]
+            sec_scores["finale_prod"] = fin_sc
+            sec_scores["finale_conv"] = sec_scores["listen_type"]
+        else:
+            run_speaking_drill(force_ai=True)
+            st_end = load_stats()
+            c_arr = [x for x in st_end.get("skills", {}).get("conversation", {}).get("scores", []) if x > 15]
+            p_arr = [x for x in st_end.get("skills", {}).get("production", {}).get("scores", []) if x > 15]
+            sec_scores["finale_conv"] = c_arr[-1] if c_arr else theta
+            sec_scores["finale_prod"] = p_arr[-1] if p_arr else theta
+
+        theta = int(round((theta * 0.5) + (((sec_scores["finale_conv"] + sec_scores["finale_prod"]) / 2.0) * 0.5)))
+        theta_curve.append(theta)
+    except (KeyboardInterrupt, EOFError):
+        _ANKI_DEFER_TRIAGE = False
+        print(f"\n{YELLOW}Simulado interrompido.{RESET}")
+        return
+    finally:
+        _ANKI_DEFER_TRIAGE = False
+
+    # Compute Official 5-pt rounded DET Report
+    r5 = lambda v: max(10, min(160, int(round(v / 5.0) * 5)))
+    lit_final = r5((sec_scores["read_select"] * 0.25) + (sec_scores["c_test"] * 0.40) + (sec_scores["photo_writing"] * 0.35))
+    comp_final = r5((sec_scores["read_select"] * 0.30) + (sec_scores["listen_type"] * 0.40) + (sec_scores["c_test"] * 0.30))
+    conv_final = r5((sec_scores["listen_type"] * 0.40) + (sec_scores["finale_conv"] * 0.60))
+    prod_final = r5((sec_scores["photo_writing"] * 0.40) + (sec_scores["finale_prod"] * 0.60))
+    overall_final = r5((lit_final + comp_final + conv_final + prod_final) / 4.0)
+
+    load_stats()
+    mocks = STATS.setdefault("mock_exams", [])
+    mocks.append({
+        "date": date.today().isoformat(),
+        "overall": overall_final,
+        "literacy": lit_final,
+        "comprehension": comp_final,
+        "conversation": conv_final,
+        "production": prod_final,
+        "theta_curve": theta_curve
+    })
+    if len(mocks) > 25:
+        STATS["mock_exams"] = mocks[-25:]
+    save_stats()
+
+    header()
+    curve_str = " ➔ ".join([str(t) for t in theta_curve])
+    print(f"\n{BOLD}{CYAN}╔═══════════════════════════════════════════════════════════════════════════╗{RESET}")
+    print(f"{BOLD}{CYAN}║{RESET} 🎓 {BOLD}CERTIFICADO DO SIMULADO ADAPTATIVO DET (OFFICIAL CAT REPORT){RESET}           {BOLD}{CYAN}║{RESET}")
+    print(f"{BOLD}{CYAN}╠═══════════════════════════════════════════════════════════════════════════╣{RESET}")
+    print(f"{BOLD}{CYAN}║{RESET} 🏆 {BOLD}OVERALL SCORE:{RESET} {GREEN}{BOLD}{overall_final} / 160{RESET}   [{_cefr_badge_for_score(overall_final)}]")
+    print(f"{BOLD}{CYAN}║{RESET} 📈 {BOLD}Curva Adaptativa (Theta):{RESET} {MAGENTA}{curve_str}{RESET}")
+    print(f"{BOLD}{CYAN}╟───────────────────────────────────────────────────────────────────────────╢{RESET}")
+    print(f"{BOLD}{CYAN}║{RESET}   • Literacy:      {BOLD}{lit_final:3d}/160{RESET}   |   • Comprehension: {BOLD}{comp_final:3d}/160{RESET}")
+    print(f"{BOLD}{CYAN}║{RESET}   • Conversation:  {BOLD}{conv_final:3d}/160{RESET}   |   • Production:    {BOLD}{prod_final:3d}/160{RESET}")
+    print(f"{BOLD}{CYAN}╚═══════════════════════════════════════════════════════════════════════════╝{RESET}")
+
+    present_anki_triage(max_recommended=5, force_show=True)
+    input(f"\n{DIM}Pressione [ENTER] para voltar ao menu principal...{RESET}")
+
 
 # ==============================================================================
 # 10. SETTINGS, AI CONFIG & MULTI-MACHINE GIT UPDATER
@@ -5639,7 +7160,6 @@ def run_self_update(auto_restart=True):
             return False
 
         _install_binaries_from_dir(repo_dir)
-        # Also run sync_seed_data if install.py exists
         try:
             res_ver = subprocess.run(
                 ["git", "-C", repo_dir, "log", "-1", "--format=%h - %s (%cr)"],
@@ -5688,14 +7208,21 @@ def run_self_update(auto_restart=True):
 
 
 def run_settings():
+    mode_labels = {
+        "triage": f"{GREEN}Curadoria Inteligente + Triagem Rápida (Recomendado){RESET}",
+        "silent_strict": f"{CYAN}Automático Silencioso com Filtro Rigoroso{RESET}",
+        "manual": f"{YELLOW}Manual sob Demanda{RESET}",
+        "off": f"{RED}Desativado{RESET}"
+    }
     while True:
         header()
-        print(f"\n{BOLD}[PAINEL DE CONFIGURAÇÕES, CONEXÕES & ATUALIZAÇÃO]{RESET}\n")
+        print(f"\n{BOLD}[PAINEL DE CONFIGURAÇÕES, ANKI 2.0 & ATUALIZAÇÃO]{RESET}\n")
         anki_status = f"{GREEN}ONLINE{RESET}" if is_anki_online() else f"{RED}OFFLINE{RESET}"
         gemini_k = get_gemini_key()
         gemini_disp = f"{GREEN}Ativa (...{gemini_k[-6:]}){RESET}" if gemini_k else f"{YELLOW}Não configurada{RESET}"
         pending_count = len(load_pending_cards())
         git_badge = _get_git_version_badge()
+        cur_anki_m = get_anki_mode()
 
         print(f"  1) Status AnkiConnect: {anki_status}")
         print(f"  2) Forçar Inicialização do Anki e Sincronizar ({pending_count} cards pendentes)")
@@ -5703,10 +7230,12 @@ def run_settings():
         print(f"  4) Testar Síntese de Voz (TTS Áudio)")
         print(f"  5) Testar Microfone (1s de gravação)")
         print(f"  6) 🔄 {GREEN}{BOLD}Atualizar DET Drill via Git (Multi-Máquinas){RESET} — Versão: {git_badge}")
+        print(f"  7) 🎛️  {CYAN}{BOLD}Modo de Curadoria Anki 2.0:{RESET} {mode_labels.get(cur_anki_m, cur_anki_m)}")
+        print(f"  8) 🩺 {MAGENTA}{BOLD}Doutor Anki 2.0 (Faxina & Reparo Cirúrgico do seu Deck Atual){RESET}")
         print(f"  0) Voltar ao Menu Principal")
 
         try:
-            choice = input(f"\n{CYAN}Selecione uma opção (0-6): {RESET}").strip()
+            choice = input(f"\n{CYAN}Selecione uma opção (0-8): {RESET}").strip()
         except (KeyboardInterrupt, EOFError):
             break
 
@@ -5749,7 +7278,21 @@ def run_settings():
         elif choice in ["6", "u", "U"]:
             run_self_update(auto_restart=True)
             input(f"\n{DIM}Pressione [ENTER] para continuar...{RESET}")
-        elif choice in ["0", "7"]:
+        elif choice == "7":
+            print(f"\n{BOLD}Escolha como o Anki 2.0 deve operar no fim de cada exercício:{RESET}")
+            print(f"  1) {GREEN}Curadoria Inteligente + Triagem Rápida (Recomendado){RESET} — [ENTER]=Salvar cards ouro | Nºs | [N]=Pular")
+            print(f"  2) {CYAN}Automático Silencioso Rigoroso{RESET} — salva direto sem perguntar (apenas Cloze/erros C1 filtrados)")
+            print(f"  3) {YELLOW}Manual sob Demanda{RESET} — nunca salva no Enter; só salva quando você digita os números")
+            print(f"  4) {RED}Desativado{RESET}")
+            m_in = input("Opção (1-4): ").strip()
+            m_map = {"1": "triage", "2": "silent_strict", "3": "manual", "4": "off"}
+            if m_in in m_map:
+                set_anki_mode(m_map[m_in])
+                print(f"{GREEN}✓ Modo Anki 2.0 atualizado!{RESET}")
+                time.sleep(1.2)
+        elif choice == "8":
+            run_anki_deck_doctor()
+        elif choice == "0":
             break
 
 # ==============================================================================
@@ -5791,6 +7334,9 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1].lower() in ["--update", "-u", "update", "pull"]:
         run_self_update(auto_restart=False)
         return
+    if len(sys.argv) > 1 and sys.argv[1].lower() in ["--anki-doctor", "--doctor"]:
+        run_anki_deck_doctor()
+        return
 
     if is_anki_online():
         flush_pending_cards()
@@ -5799,20 +7345,23 @@ def main():
         trigger_background_prefetch()
         header()
         print(f"\n{BOLD}Escolha seu treino ativo de hoje:{RESET}\n")
-        print(f"  {BOLD}1){RESET} Read & Complete     {DIM}(Fill in the blanks - C-Test Inédito + Navegação Livre){RESET}")
+        print(f"  {BOLD}{GREEN}T) ⚡ Treino Inteligente (15m){RESET} {DIM}(Circuito diário guiado: ataca seu Elo Fraco + DNA de Erros){RESET}")
+        print(f"  {BOLD}{MAGENTA}M) 🏆 Simulado Adaptativo CAT{RESET}  {DIM}(Exame oficial DET B1➔C2 com dificuldade em tempo real){RESET}")
+        print(f"  {DIM}───────────────────────────────────────────────────────────────────────────{RESET}")
+        print(f"  {BOLD}1){RESET} Read & Complete     {DIM}(Fill in the blanks - C-Test Inédito + Cloze Cirúrgico){RESET}")
         print(f"  {BOLD}2){RESET} C-Test Modo Offline {DIM}(Banco fixo clássico sem IA){RESET}")
-        print(f"  {BOLD}3){RESET} Read & Select       {DIM}(Real vs Fake Words - Lotes Inéditos via IA){RESET}")
-        print(f"  {BOLD}4){RESET} Listen & Type       {DIM}(Ditado com Voz Humana + Diff Colorido + Fixação Ativa){RESET}")
-        print(f"  {BOLD}5){RESET} Interactive Writing {DIM}(5 min Etapa 1 + 3 min Follow-up Oficial + Missão C1){RESET}")
+        print(f"  {BOLD}3){RESET} Read & Select       {DIM}(Real vs Fake Words - Sem contaminar o Anki com falsas!){RESET}")
+        print(f"  {BOLD}4){RESET} Listen & Type       {DIM}(Ditado Voz Humana + Áudio na Frente no Anki + Fixação){RESET}")
+        print(f"  {BOLD}5){RESET} Interactive Writing {DIM}(5m + 3m Follow-up + Cirurgia de Reescrita Ativa C1){RESET}")
         print(f"  {BOLD}6){RESET} Interactive Reading {DIM}(Simulador Oficial de 4 Etapas do DET via IA){RESET}")
         print(f"  {BOLD}7){RESET} Vocab & Transitions {DIM}(Conectivos & Vocab B2/C1 em Lotes via IA){RESET}")
-        print(f"  {BOLD}8){RESET} Speaking Simulator  {DIM}(Read/Listen Then Speak + Speak About Photo 90s + Second Shot){RESET}")
-        print(f"  {BOLD}9){RESET} Write About Photo   {DIM}(1 min - Visão Multimodal + Missão C1 + Fixação Ativa){RESET}")
-        print(f"  {BOLD}L){RESET} {CYAN}{BOLD}Interactive Listen{RESET}  {DIM}(Diálogo Acadêmico + Summarize the Conversation 75s){RESET}")
+        print(f"  {BOLD}8){RESET} Speaking Simulator  {DIM}(Read/Listen Speak + Photo 90s + Esteira Passivo➔Ativo){RESET}")
+        print(f"  {BOLD}9){RESET} Write About Photo   {DIM}(1 min - Visão Multimodal + Cirurgia de Reescrita C1){RESET}")
+        print(f"  {BOLD}L){RESET} {CYAN}{BOLD}Interactive Listen{RESET}  {DIM}(Diálogo Acadêmico + Summarize 75s + Cirurgia C1){RESET}")
         print(f"  {BOLD}W){RESET} {GREEN}{BOLD}Writing Coach{RESET}       {DIM}(Destravar Escrita: 4 Frases + Foto 3 Frases + Estruturas C1){RESET}")
         print(f"  {BOLD}K){RESET} {MAGENTA}{BOLD}Speaking Coach{RESET}      {DIM}(Destravar Fala: 3 Blocos + Foto T-I-T + Shadowing + Ponte PT➔C1){RESET}")
-        print(f"  {BOLD}D){RESET} {CYAN}{BOLD}Dashboard DET{RESET}       {DIM}(Projeção das 4 Subnotas UFRJ + IA Adaptativa){RESET}")
-        print(f"  {BOLD}S){RESET} Configurações       {DIM}(Anki + Google Gemini + Mic + 🔄 Atualizar via Git [U]){RESET}")
+        print(f"  {BOLD}D){RESET} {CYAN}{BOLD}Dashboard DET 2.0{RESET}   {DIM}(Subnotas Ponderadas + DNA de Erros + Esteira Lexical C1/C2){RESET}")
+        print(f"  {BOLD}S){RESET} Configurações       {DIM}(Anki 2.0 + Doutor Anki + Gemini + Mic + 🔄 Git [U]){RESET}")
         print(f"  {BOLD}0){RESET} Sair")
 
         try:
@@ -5822,7 +7371,11 @@ def main():
             print("\nAté logo e bons estudos!")
             break
 
-        if choice == "1":
+        if choice.lower() == "t":
+            run_smart_daily_coach()
+        elif choice.lower() == "m":
+            run_adaptive_cat_mock_exam()
+        elif choice == "1":
             run_c_test(force_ai=True)
         elif choice == "2":
             run_c_test(force_ai=False)
@@ -5855,7 +7408,7 @@ def main():
             input(f"\n{DIM}Pressione [ENTER] para continuar...{RESET}")
         elif choice == "0":
             wait_anki_queue()
-            print(f"\n{GREEN}Treino encerrado. Mantenha a consistência rumo à aprovação na UFRJ!{RESET}\n")
+            print(f"\n{GREEN}Treino encerrado. Mantenha a consistência rumo à aprovação na UFRJ e excelência C1+!{RESET}\n")
             try:
                 rev = input("Deseja abrir a janela do Anki agora para revisar os novos cards? [s/N]: ").strip().lower()
                 if rev in ["s", "sim", "y"]:

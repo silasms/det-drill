@@ -8,24 +8,25 @@ Suíte completa e multiplataforma (**Linux**, **macOS Apple Silicon M1/M2/M3/M4*
 
 1. **Geração 100% Dinâmica em Lotes via IA (Google Gemini 3.5 Flash-Lite / 3.8 Flash)**:
    * Nada é estático ou decorado. Todos os exercícios são gerados sob medida no nível acadêmico B2/C1 com controle de inéditos (`seen_history.json`) e **Pre-Fetching em segundo plano (`0ms` de latência)**.
-2. **Simulador Oficial de Todas as Modalidades do DET**:
-   * **`1) Read & Complete (C-Test / Fill in the Blanks)`**: Lacunas matemáticas oficiais, navegação livre (`>` pular, `<` voltar, `?` pista morfológica) e correção local instantânea.
-   * **`3) Read & Select`**: Lotes dinâmicos de palavras acadêmicas reais vs. pseudo-palavras convincentes.
-   * **`4) Listen & Type`**: Ditado com **voz humana natural** (Google TTS MP3 em cache), **Diff colorido palavra por palavra**, pontuação parcial oficial e ciclo de **Fixação Ativa (Memória Motora)**.
-   * **`5) Interactive Writing (5 min + 3 min Follow-up)`**: Etapa 1 (5 min) seguida da Etapa 2 oficial de *Interactive Follow-up* (3 min) gerada sobre o seu argumento.
+2. **Simulador Oficial de Todas as Modalidades do DET + Motor Adaptativo CAT**:
+   * **`T) Treino Inteligente do Dia (Smart Coach 15 min)`**: Circuito guiado automático de 3 etapas focado no seu subscore menos treinado/mais fraco + seu DNA de Erros + Esteira Lexical.
+   * **`M) Simulado Oficial Adaptativo CAT (B1 ➔ C2)`**: Exame oficial adaptativo onde o nível (`Theta` 75–155) sobe ou desce em tempo real a cada seção, gerando Certificado Oficial das 4 subnotas.
+   * **`1) Read & Complete (C-Test / Fill in the Blanks)`**: Lacunas matemáticas oficiais, navegação livre (`>` pular, `<` voltar, `?` pista morfológica) e geração de flashcards **Cloze Nativos** apenas da frase-alvo.
+   * **`3) Read & Select`**: Lotes dinâmicos de palavras acadêmicas reais vs. pseudo-palavras convincentes (com bloqueio cognitivo contra envio de palavras falsas ao Anki).
+   * **`4) Listen & Type`**: Ditado com **voz humana natural** (Google TTS MP3 em cache), **Diff colorido palavra por palavra**, áudio tocando na **frente** do card no Anki e ciclo de **Fixação Ativa**.
+   * **`5) Interactive Writing (5 min + 3 min Follow-up)`**: Etapa 1 (5 min) + Etapa 2 oficial (3 min) + **Cirurgia de Reescrita Ativa** da sua frase mais fraca na hora.
    * **`6) Interactive Reading (4 Etapas Encadeadas)`**: *Complete the Sentences*, *Complete the Passage*, *Identify the Idea* e *Title the Passage* em uma única sessão.
    * **`7) Vocab & Transitions`**: Questões inéditas de conectivos e vocabulário acadêmico C1.
-   * **`8) Speaking Simulator (90s)`**: Suporte aos modos **Read, Then Speak**, **Listen, Then Speak** (pergunta cega em áudio) e **Speak About the Photo (90s)** com gravação real de microfone, avaliação multimodal e ciclo **Second Shot** (ouvir frase modelo e regravar).
-   * **`9) Write About the Photo (60s)`**: Download automático em background de **fotografias documentais reais e inéditas** avaliadas por **Visão Computacional Multimodal** (a IA enxerga a foto real + seu texto).
-   * **`L) Interactive Listening + Summarize the Conversation (75s)`**: Diálogo acadêmico falado em 3 turnos + treino do resumo cronometrado de 75 segundos.
-   * **`W) Writing Coach & Structure Memory Gym`**: Construtor guiado de Redação (4 frases A-P-F-U), Fórmula de 3 Frases para Foto (T-I-T), Ponte de Ideias (PT/B1 ➔ C1) e Academia de Memorização de Estruturas (Lacunas Progressivas, Drill 15s e Lego C1).
-   * **`K) Speaking Coach & Fluency Gym (Destravar a Fala)`**: Construtor de Fala em 3 Blocos (25–35s, permitindo palavras em português se travar), Fala Guiada sobre Foto (T-I-T), Laboratório de Shadowing & Pronúncia e Ponte de Fala Instantânea (Voz PT ➔ Voz Inglês B2/C1).
-   * **`U) Atualizador Multi-Máquinas via Git`**: Atualize o `det-drill` em qualquer computador com 1 clique pelo menu **`S) Configurações ➔ 6) Atualizar via Git`** (ou atalho **`U`** no menu principal, ou `det-drill --update` no terminal).
-3. **Neurociência & Didática Adaptativa**:
-   * **IA Adaptativa**: Recicla automaticamente palavras que você errou recentemente dentro dos novos textos e ditados gerados.
-   * **Missão de Ativação C1 & Radar Anti-Clichê Local (`0ms`)**: Desafia você a ativar vocabulário C1 na escrita/fala e detecta clichês básicos A2 (*"very important"*, *"I think"*, *"good"*, *"thing"*, *"people"*), sugerindo upgrades C1 imediatos.
-4. **Integração Assíncrona com o Anki (`0ms`)**:
-   * Todo erro gera automaticamente um flashcard no **Anki** (com áudio nativo `.mp3` anexado) através de uma fila em segundo plano que nunca trava o seu treino.
+   * **`8) Speaking Simulator (90s)`**: Suporte aos modos **Read, Then Speak**, **Listen, Then Speak** e **Speak About the Photo (90s)** com avaliação multimodal sobre a transcrição real da sua voz e ciclo **Second Shot**.
+   * **`9) Write About the Photo (60s)`**: Download automático de **fotografias documentais reais** avaliadas por **Visão Computacional Multimodal** + **Cirurgia de Reescrita Ativa**.
+   * **`L) Interactive Listening + Summarize the Conversation (75s)`**: Diálogo acadêmico falado em 3 turnos + resumo cronometrado de 75 segundos.
+   * **`W) Writing Coach & Structure Memory Gym`** e **`K) Speaking Coach & Fluency Gym`**.
+   * **`U) Atualizador Multi-Máquinas via Git`**.
+3. **Profundidade Cognitiva Longitudinal (`cognitive_profile.json`)**:
+   * **DNA Longitudinal de Erros**: Rastreia padrões gramaticais, sintáticos, morfológicos e fonéticos recorrentes entre sessões e injeta esse histórico nos prompts da IA.
+   * **Esteira Viva de Maestria C1/C2 (45+ termos)**: Evolui cada palavra de *Passiva (Aquisição)* ➔ *Ativada na Escrita* ➔ *Dominada na Fala sob Pressão 🏆*.
+4. **Anki 2.0 Cirúrgico (`0ms` + Curadoria & Doutor Anki)**:
+   * **Porteiro Inteligente & Triagem Rápida**: Bloqueia stopwords A1/A2 e pseudo-palavras, desduplica conceitos, gera **Cloze Nativos (`{{c1::...}}`)** e micro-correções atômicas (<7s de revisão), além do **Doutor Anki** (`S ➔ 8` ou `det-drill --anki-doctor`) para limpar e reparar decks antigos.
 
 ---
 
