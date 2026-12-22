@@ -101,10 +101,11 @@ det-drill-pro/
 2. **Instalação**:
    * Dê dois cliques em **`install-windows.bat`** (ou rode `python install.py` no PowerShell/CMD).
 3. **Como rodar**:
-   * Dê dois cliques no atalho gerado **`run-det-drill.bat`** dentro da pasta ou digite no terminal:
+   * Abra um novo terminal (PowerShell ou CMD) e digite:
      ```powershell
-     python det_drill.py
+     det-drill
      ```
+   * Ou dê dois cliques no atalho gerado **`run-det-drill.bat`** dentro da pasta.
 
 ---
 

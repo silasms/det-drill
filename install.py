@@ -80,6 +80,7 @@ def install_executables():
         with open(local_bat, "w", encoding="utf-8") as f:
             f.write(f'@echo off\r\n"{sys.executable}" "{src_drill}" %*\r\n')
         print(f"✓ Wrapper Windows criado em: {local_bat} e {bat_wrapper}")
+        ensure_windows_user_path(bin_dir)
     else:
         bin_dir = os.path.expanduser("~/.local/bin")
         os.makedirs(bin_dir, exist_ok=True)
@@ -96,6 +97,36 @@ def install_executables():
         print(f"✓ Executáveis instalados em {bin_dir}/det-drill")
         shell_rc = os.path.expanduser("~/.zshrc" if IS_MACOS else "~/.bashrc")
         print(f"  (Certifique-se de que ~/.local/bin está no seu PATH em {shell_rc})")
+
+
+def ensure_windows_user_path(bin_dir):
+    """Adiciona bin_dir ao PATH do usuário no registro do Windows se ainda não estiver presente."""
+    import winreg
+    import ctypes
+
+    norm_bin = os.path.normcase(os.path.normpath(bin_dir))
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Environment", 0, winreg.KEY_READ | winreg.KEY_SET_VALUE) as key:
+            try:
+                current_path, reg_type = winreg.QueryValueEx(key, "Path")
+            except FileNotFoundError:
+                current_path, reg_type = "", winreg.REG_EXPAND_SZ
+
+            entries = [p for p in current_path.split(";") if p.strip()]
+            if any(os.path.normcase(os.path.normpath(p)) == norm_bin for p in entries):
+                print(f"✓ {bin_dir} já está no PATH do usuário.")
+                return True
+
+            new_path = ";".join(entries + [bin_dir])
+            winreg.SetValueEx(key, "Path", 0, reg_type, new_path)
+
+        # Notifica o sistema sobre a alteração de variáveis de ambiente
+        ctypes.windll.user32.SendMessageTimeoutW(0xFFFF, 0x001A, 0, "Environment", 0x0002, 5000, None)
+        print(f"✓ {bin_dir} adicionado ao PATH do usuário (abra um novo terminal para usar `det-drill`).")
+        return True
+    except Exception as e:
+        print(f"⚠️ Não foi possível adicionar {bin_dir} ao PATH automaticamente: {e}")
+        return False
 
 
 def check_gemini_key():
@@ -126,7 +157,7 @@ def main():
     print("\n" + "=" * 72)
     print("🎉 INSTALAÇÃO CONCLUÍDA COM SUCESSO!")
     if IS_WINDOWS:
-        print("Para iniciar agora, execute: python det_drill.py (ou clique em run-det-drill.bat)")
+        print("Para iniciar agora, abra um novo terminal e digite: det-drill (ou clique em run-det-drill.bat)")
     else:
         print("Para iniciar agora no terminal, digite: det-drill")
     print("=" * 72)
